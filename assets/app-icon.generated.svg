@@ -1,0 +1,67 @@
+
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="140" y1="80" x2="884" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#070511"/>
+      <stop offset="0.45" stop-color="#120A24"/>
+      <stop offset="1" stop-color="#090715"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(280 312) rotate(38.5) scale(336 314)">
+      <stop stop-color="#7C3DFF" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#7C3DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(736 704) rotate(-145) scale(360 328)">
+      <stop stop-color="#00CFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#00CFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="waveFill" x1="156" y1="654" x2="518" y2="382" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#139BFF"/>
+      <stop offset="0.48" stop-color="#2BE8FF"/>
+      <stop offset="1" stop-color="#95FFFF"/>
+    </linearGradient>
+    <linearGradient id="waveStroke" x1="186" y1="660" x2="510" y2="378" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#00D4FF"/>
+      <stop offset="1" stop-color="#B1FFFF"/>
+    </linearGradient>
+    <linearGradient id="swoosh" x1="258" y1="686" x2="860" y2="734" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7E67FF"/>
+      <stop offset="0.52" stop-color="#C68CFF"/>
+      <stop offset="1" stop-color="#8A2CFF"/>
+    </linearGradient>
+    <linearGradient id="hammerFill" x1="334" y1="186" x2="596" y2="418" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7FFFF"/>
+      <stop offset="0.44" stop-color="#53DFFF"/>
+      <stop offset="1" stop-color="#1A9CFF"/>
+    </linearGradient>
+    <filter id="neonCyan" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="0" stdDeviation="14" flood-color="#1FE2FF" flood-opacity="0.52"/>
+      <feDropShadow dx="0" dy="0" stdDeviation="28" flood-color="#1FE2FF" flood-opacity="0.2"/>
+    </filter>
+    <filter id="neonViolet" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#AC48FF" flood-opacity="0.62"/>
+      <feDropShadow dx="0" dy="0" stdDeviation="22" flood-color="#AC48FF" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+
+  <rect x="44" y="44" width="936" height="936" rx="228" fill="url(#bg)"/>
+  <rect x="44" y="44" width="936" height="936" rx="228" stroke="#201634" stroke-width="4"/>
+  <circle cx="292" cy="298" r="256" fill="url(#glowA)"/>
+  <circle cx="718" cy="738" r="282" fill="url(#glowB)"/>
+
+  <g filter="url(#neonCyan)">
+    <path d="M164 684C246 646 306 576 356 472C392 396 434 330 500 276C470 344 486 408 546 470C480 446 426 478 388 544C346 616 278 668 164 684Z" fill="url(#waveFill)"/>
+    <path d="M164 684C246 646 306 576 356 472C392 396 434 330 500 276" stroke="url(#waveStroke)" stroke-width="18" stroke-linecap="round"/>
+    <path d="M314 706C406 676 488 648 574 664C646 678 716 722 846 736" stroke="url(#swoosh)" stroke-width="20" stroke-linecap="round"/>
+  </g>
+
+  <g filter="url(#neonCyan)">
+    <rect x="402" y="242" width="178" height="74" rx="28" transform="rotate(34 402 242)" fill="url(#hammerFill)"/>
+    <rect x="348" y="334" width="160" height="52" rx="24" transform="rotate(34 348 334)" fill="url(#hammerFill)" opacity="0.97"/>
+    <rect x="454" y="220" width="54" height="172" rx="24" transform="rotate(34 454 220)" fill="url(#hammerFill)"/>
+  </g>
+
+  <g filter="url(#neonViolet)">
+    <path d="M308 764C460 720 612 720 836 742" stroke="#9D54FF" stroke-width="12" stroke-linecap="round" opacity="0.92"/>
+    <path d="M488 206C606 182 706 186 806 244" stroke="#912EFF" stroke-width="10" stroke-linecap="round" opacity="0.8"/>
+  </g>
+</svg>

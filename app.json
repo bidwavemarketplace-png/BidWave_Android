@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "BidWave",
+    "slug": "bidwave-mobile",
+    "owner": "bidwave",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/ios-icon-light.png",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "icon": {
+        "light": "./assets/ios-icon-light.png",
+        "dark": "./assets/ios-icon-dark.png",
+        "tinted": "./assets/ios-icon-tinted.png"
+      },
+      "supportsTablet": true,
+      "bundleIdentifier": "com.bidwave.app",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        },
+        "NSCameraUsageDescription": "Use the camera to host live auctions and capture product photos.",
+        "NSMicrophoneUsageDescription": "Use the microphone while hosting live streams.",
+        "NSPhotoLibraryUsageDescription": "Attach product photos for resale analysis."
+      }
+    },
+    "android": {
+      "package": "com.bidwave.app",
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "READ_MEDIA_IMAGES"
+      ]
+    },
+    "plugins": [
+      "expo-dev-client",
+      "expo-camera",
+      "expo-image-picker",
+      [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication"
+          },
+          "ios": {
+            "enableMultitaskingCameraAccess": false
+          }
+        }
+      ],
+      "@config-plugins/react-native-webrtc",
+      "expo-web-browser",
+      "expo-notifications"
+    ],
+    "extra": {
+      "apiBaseUrl": "http://10.0.0.70:4001",
+      "eas": {
+        "projectId": "49e90488-34ab-4067-8b62-de806e4208a0"
+      }
+    }
+  }
+}
