@@ -1,6 +1,7 @@
 {
   "cli": {
-    "version": ">= 16.16.0"
+    "version": ">= 16.16.0",
+    "appVersionSource": "remote"
   },
   "build": {
     "preview": {
@@ -9,12 +10,18 @@
       "ios": {
         "simulator": false
       },
+      "android": {
+        "buildType": "apk"
+      },
       "env": {
         "EXPO_PUBLIC_API_BASE_URL": "https://bidwaveapi-production.up.railway.app"
       }
     },
     "production": {
       "autoIncrement": true,
+      "android": {
+        "buildType": "app-bundle"
+      },
       "env": {
         "EXPO_PUBLIC_API_BASE_URL": "https://bidwaveapi-production.up.railway.app"
       }
