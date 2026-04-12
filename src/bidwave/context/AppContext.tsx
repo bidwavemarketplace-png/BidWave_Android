@@ -14,6 +14,7 @@ import { findShippingLabel, normalizeCardSummary } from "../data/bidReadinessOpt
 import {
   cancelScheduledNotification,
   ensureNotificationPermission,
+  getExpoPushToken,
   sendDirectMessageNotification,
   sendFavoriteKeywordNotification,
   scheduleShowReminderNotification,
@@ -36,6 +37,7 @@ import {
   getOrdersFromApi,
   listSellerChatThreadSummariesFromApi,
   listSellerConversationFromApi,
+  registerPushTokenWithApi,
   getShowFromApi,
   getShowsFromApi,
   getStreamingCredentialsFromApi,
@@ -323,6 +325,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const currentProfileName = profile?.username?.trim() || user?.displayName?.trim() || buyerDisplayName;
   const hasBootstrappedDirectMessageNotifications = useRef(false);
   const sellerChatThreadsRef = useRef<SellerChatThreadMap>({});
+  const lastRegisteredPushIdentity = useRef<string>("");
 
   const maxBidKeyForItem = (showId: string, itemId: string) => `${showId}:${itemId}`;
 
@@ -946,6 +949,46 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       // Keep optimistic message locally visible and let next refresh reconcile.
     }
   };
+
+  useEffect(() => {
+    let active = true;
+
+    const registerPushToken = async () => {
+      const trimmedProfileName = currentProfileName.trim();
+      if (!trimmedProfileName) {
+        return;
+      }
+
+      try {
+        const token = await getExpoPushToken();
+        if (!active || !token) {
+          return;
+        }
+
+        const registrationKey = `${normalizeProfileName(trimmedProfileName)}::${token}`;
+        if (lastRegisteredPushIdentity.current === registrationKey) {
+          return;
+        }
+
+        await registerPushTokenWithApi({
+          profileName: trimmedProfileName,
+          pushToken: token
+        });
+
+        if (active) {
+          lastRegisteredPushIdentity.current = registrationKey;
+        }
+      } catch {
+        // Keep the app usable even if push token registration fails.
+      }
+    };
+
+    void registerPushToken();
+
+    return () => {
+      active = false;
+    };
+  }, [currentProfileName]);
 
   useEffect(() => {
     let active = true;

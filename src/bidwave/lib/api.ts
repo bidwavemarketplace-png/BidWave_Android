@@ -1123,3 +1123,21 @@ export async function sendSellerMessageToApi(input: {
     kind: "seller"
   };
 }
+
+export async function registerPushTokenWithApi(input: {
+  profileName: string;
+  pushToken: string;
+}): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/push-tokens`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(input)
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to register push token"));
+  }
+}

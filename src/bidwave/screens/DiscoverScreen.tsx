@@ -1248,12 +1248,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     marginTop: 2,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "rgba(123,226,255,0.42)",
-    backgroundColor: "rgba(7,16,31,0.22)"
+    paddingHorizontal: 4,
+    paddingVertical: 2
   },
   tagline: {
     color: "#8DF5FF",

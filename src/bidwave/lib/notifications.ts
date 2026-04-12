@@ -1,4 +1,5 @@
 import * as Notifications from "expo-notifications";
+import Constants from "expo-constants";
 
 import { LiveShow } from "../types";
 
@@ -19,6 +20,29 @@ export async function ensureNotificationPermission() {
 
   const requested = await Notifications.requestPermissionsAsync();
   return requested.granted || requested.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL;
+}
+
+export async function getExpoPushToken() {
+  const granted = await ensureNotificationPermission();
+  if (!granted) {
+    return null;
+  }
+
+  const projectId =
+    Constants.expoConfig?.extra?.eas?.projectId ??
+    Constants.easConfig?.projectId ??
+    undefined;
+
+  if (!projectId) {
+    return null;
+  }
+
+  try {
+    const token = await Notifications.getExpoPushTokenAsync({ projectId });
+    return token.data;
+  } catch {
+    return null;
+  }
 }
 
 export async function scheduleShowReminderNotification(show: LiveShow) {
@@ -73,20 +97,49 @@ export async function sendShowLiveNowNotification(show: LiveShow) {
 
 export async function sendFavoriteKeywordNotification(input: {
   keyword: string;
-  lotTitle: string;
-  showId: string;
-  showTitle: string;
+  itemTitle: string;
+  sellerName: string;
+  kind: "scheduled_lot" | "buy_now_product";
+  showId?: string;
+  showTitle?: string;
+  productId?: string;
 }) {
+  const body =
+    input.kind === "buy_now_product"
+      ? `${input.sellerName} is selling ${input.itemTitle}.`
+      : `${input.sellerName} will auction ${input.itemTitle}.`;
+
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: "BidWave lot match",
-      body: `"${input.lotTitle}" matches your keyword "${input.keyword}".`,
+      title: input.sellerName,
+      body,
       sound: "default",
       data: {
         showId: input.showId,
         showTitle: input.showTitle,
+        sellerName: input.sellerName,
+        productId: input.productId,
         keyword: input.keyword,
-        kind: "favorite-keyword"
+        kind: input.kind === "buy_now_product" ? "favorite-keyword-buy-now" : "favorite-keyword"
+      }
+    },
+    trigger: null
+  });
+}
+
+export async function sendDirectMessageNotification(input: {
+  senderName: string;
+  text: string;
+  counterpartName: string;
+}) {
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: input.senderName,
+      body: input.text,
+      sound: "default",
+      data: {
+        kind: "direct-message",
+        counterpartName: input.counterpartName
       }
     },
     trigger: null
