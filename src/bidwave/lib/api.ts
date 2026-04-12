@@ -1,8 +1,8 @@
-import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import {
   AuctionSettlementResult,
+  BuyNowListing,
   BuyerBidReadinessInput,
   BuyerBidReadinessProfile,
   CatalogSearchResult,
@@ -11,11 +11,12 @@ import {
   MaxBidPreference,
   QueueItemInput,
   Order,
+  SellerChatThreadSummary,
+  SellerProfileMessage,
   StreamingCredentials
 } from "../types";
 
-const API_BASE_URL =
-  (Constants.expoConfig?.extra?.apiBaseUrl as string | undefined) ?? "http://10.0.0.70:4001";
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || "https://bidwaveapi-production.up.railway.app";
 const VIEWER_DEVICE_ID_KEY = "bidwave-viewer-device-id";
 let viewerDeviceIdPromise: Promise<string> | null = null;
 
@@ -25,6 +26,8 @@ type ApiShowSummary = {
   sellerName: string;
   status: "live" | "scheduled" | "ended" | "cancelled";
   scheduledFor: string;
+  likeCount?: number;
+  likedByUser?: boolean;
 };
 
 type ApiShowDetail = ApiShowSummary & {
@@ -33,6 +36,8 @@ type ApiShowDetail = ApiShowSummary & {
   coverImage: string;
   grossRevenue?: number;
   netRevenue?: number;
+  likeCount?: number;
+  likedByUser?: boolean;
   recentWinner?: {
     itemId: string;
     itemTitle: string;
@@ -194,6 +199,8 @@ function mapApiShow(detail: ApiShowDetail, auction: ApiAuction | null): LiveShow
     currentBid: auction?.currentPrice,
     minIncrement: auction?.minimumIncrement,
     highestBidder: auction?.highestBidderName,
+    likeCount: detail.likeCount,
+    likedByUser: detail.likedByUser,
     activeItemId: detail.activeItemId,
     grossRevenue: detail.grossRevenue,
     netRevenue: detail.netRevenue,
@@ -232,12 +239,19 @@ function mapApiSummary(summary: ApiShowSummary): LiveShow {
     description: summary.status === "live" ? "Live stream is now broadcasting." : "Scheduled stream is getting ready.",
     currentBid: 0,
     minIncrement: 1,
-    items: []
+    items: [],
+    likeCount: summary.likeCount,
+    likedByUser: summary.likedByUser
   };
 }
 
-export async function getShowsFromApi(): Promise<LiveShow[]> {
-  const summaryResponse = await fetch(withNoCache(`${API_BASE_URL}/shows`));
+export async function getShowsFromApi(userId?: string): Promise<LiveShow[]> {
+  const params = new URLSearchParams();
+  if (userId) {
+    params.set("userId", userId);
+  }
+  const summarySuffix = params.toString() ? `?${params.toString()}` : "";
+  const summaryResponse = await fetch(withNoCache(`${API_BASE_URL}/shows${summarySuffix}`));
   if (!summaryResponse.ok) {
     throw new Error("Unable to load shows");
   }
@@ -246,7 +260,12 @@ export async function getShowsFromApi(): Promise<LiveShow[]> {
 
   const results = await Promise.all(
     summaryPayload.items.map(async (show) => {
-      const detailResponse = await fetch(withNoCache(`${API_BASE_URL}/shows/${show.id}`));
+      const detailParams = new URLSearchParams();
+      if (userId) {
+        detailParams.set("userId", userId);
+      }
+      const detailSuffix = detailParams.toString() ? `?${detailParams.toString()}` : "";
+      const detailResponse = await fetch(withNoCache(`${API_BASE_URL}/shows/${show.id}${detailSuffix}`));
       if (!detailResponse.ok) {
         return mapApiSummary(show);
       }
@@ -262,8 +281,13 @@ export async function getShowsFromApi(): Promise<LiveShow[]> {
   return results;
 }
 
-export async function getShowFromApi(showId: string): Promise<LiveShow> {
-  const detailResponse = await fetch(withNoCache(`${API_BASE_URL}/shows/${showId}`));
+export async function getShowFromApi(showId: string, userId?: string): Promise<LiveShow> {
+  const params = new URLSearchParams();
+  if (userId) {
+    params.set("userId", userId);
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const detailResponse = await fetch(withNoCache(`${API_BASE_URL}/shows/${showId}${suffix}`));
   if (!detailResponse.ok) {
     throw new Error(`Unable to load show detail for ${showId}`);
   }
@@ -273,6 +297,33 @@ export async function getShowFromApi(showId: string): Promise<LiveShow> {
   const auction = auctionResponse.ok ? ((await auctionResponse.json()) as ApiAuction) : null;
 
   return mapApiShow(detail, auction);
+}
+
+export async function toggleShowLikeInApi(showId: string, userId: string): Promise<{
+  showId: string;
+  likeCount: number;
+  liked: boolean;
+}> {
+  const response = await fetch(`${API_BASE_URL}/shows/${showId}/likes/toggle`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      userId
+    })
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to update stream like"));
+  }
+
+  return (await response.json()) as {
+    showId: string;
+    likeCount: number;
+    liked: boolean;
+  };
 }
 
 export async function sendViewerHeartbeatToApi(
@@ -683,25 +734,27 @@ export async function updateShowFromApi(input: {
 }
 
 export async function addQueueItemFromApi(showId: string, input: QueueItemInput) {
+  const requestBody = {
+    title: input.title,
+    category: input.category,
+    pricingMode: input.mode,
+    startPrice: input.startPrice,
+    buyNowPrice: input.buyNowPrice,
+    currency: input.currency,
+    ...(input.imageUrl ? { imageUrl: input.imageUrl } : {})
+  };
+
   const response = await fetch(`${API_BASE_URL}/shows/${showId}/queue`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({
-      title: input.title,
-      category: input.category,
-      pricingMode: input.mode,
-      imageUrl: input.imageUrl,
-      startPrice: input.startPrice,
-      buyNowPrice: input.buyNowPrice
-      ,
-      currency: input.currency
-    })
+    body: JSON.stringify(requestBody)
   });
 
   if (!response.ok) {
-    throw new Error("Unable to add queue item");
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to add queue item"));
   }
 
   const item = (await response.json()) as {
@@ -804,7 +857,8 @@ export async function startStreamFromApi(showId: string) {
   });
 
   if (!response.ok) {
-    throw new Error("Unable to start stream");
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to start stream"));
   }
 
   return (await response.json()) as {
@@ -867,6 +921,7 @@ export async function searchCatalogFromApi(query: string): Promise<CatalogSearch
 
   return payload.items.map((item) => ({
     id: item.id,
+    kind: "scheduled_lot",
     itemId: item.itemId,
     itemTitle: item.itemTitle,
     itemCategory: item.itemCategory,
@@ -877,4 +932,194 @@ export async function searchCatalogFromApi(query: string): Promise<CatalogSearch
     showStatus: item.showStatus,
     startsAt: formatDateLabel(item.scheduledFor)
   }));
+}
+
+export async function listBuyNowListingsFromApi(sellerName?: string): Promise<BuyNowListing[]> {
+  const params = new URLSearchParams();
+  if (sellerName) {
+    params.set("sellerName", sellerName);
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const response = await fetch(withNoCache(`${API_BASE_URL}/buy-now${suffix}`));
+  if (!response.ok) {
+    throw new Error("Unable to load buy now listings");
+  }
+
+  const payload = (await response.json()) as {
+    items: Array<{
+      id: string;
+      sellerName: string;
+      title: string;
+      price: number;
+      currency: string;
+      imageUrl?: string;
+      createdAt: string;
+    }>;
+  };
+
+  return payload.items.map((item) => ({
+    id: item.id,
+    sellerName: item.sellerName,
+    title: item.title,
+    price: item.price,
+    currency: item.currency as "EUR" | "CZK",
+    imageUrl: item.imageUrl,
+    createdAt: item.createdAt
+  }));
+}
+
+export async function createBuyNowListingFromApi(input: {
+  sellerName: string;
+  title: string;
+  price: number;
+  currency: "EUR" | "CZK";
+  imageUrl?: string;
+}): Promise<BuyNowListing> {
+  const response = await fetch(`${API_BASE_URL}/buy-now`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(input)
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to create buy now listing"));
+  }
+
+  const item = (await response.json()) as {
+    id: string;
+    sellerName: string;
+    title: string;
+    price: number;
+    currency: string;
+    imageUrl?: string;
+    createdAt: string;
+  };
+
+  return {
+    id: item.id,
+    sellerName: item.sellerName,
+    title: item.title,
+    price: item.price,
+    currency: item.currency as "EUR" | "CZK",
+    imageUrl: item.imageUrl,
+    createdAt: item.createdAt
+  };
+}
+
+export async function deleteBuyNowListingFromApi(listingId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/buy-now/${listingId}`, {
+    method: "DELETE"
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to delete buy now listing"));
+  }
+}
+
+export async function listSellerChatThreadSummariesFromApi(profileName: string): Promise<SellerChatThreadSummary[]> {
+  const response = await fetch(
+    withNoCache(`${API_BASE_URL}/direct-messages?profileName=${encodeURIComponent(profileName)}`)
+  );
+  if (!response.ok) {
+    throw new Error("Unable to load chat threads");
+  }
+
+  const payload = (await response.json()) as {
+    items: Array<{
+      counterpartName: string;
+      messageCount: number;
+      lastMessage?: {
+        id: string;
+        author: string;
+        text: string;
+        createdAt: string;
+      };
+    }>;
+  };
+
+  return payload.items.map((thread) => ({
+    sellerName: thread.counterpartName,
+    messageCount: thread.messageCount,
+    lastMessage: thread.lastMessage
+      ? {
+          id: thread.lastMessage.id,
+          sellerName: thread.counterpartName,
+          author: thread.lastMessage.author,
+          text: thread.lastMessage.text,
+          createdAt: thread.lastMessage.createdAt,
+          kind: "seller"
+        }
+      : undefined
+  }));
+}
+
+export async function listSellerConversationFromApi(
+  profileName: string,
+  counterpartName: string
+): Promise<SellerProfileMessage[]> {
+  const params = new URLSearchParams({
+    profileName,
+    counterpartName
+  });
+  const response = await fetch(withNoCache(`${API_BASE_URL}/direct-messages?${params.toString()}`));
+  if (!response.ok) {
+    throw new Error("Unable to load conversation");
+  }
+
+  const payload = (await response.json()) as {
+    items: Array<{
+      id: string;
+      author: string;
+      text: string;
+      createdAt: string;
+    }>;
+  };
+
+  return payload.items.map((message) => ({
+    id: message.id,
+    sellerName: counterpartName,
+    author: message.author,
+    text: message.text,
+    createdAt: message.createdAt,
+    kind: "seller"
+  }));
+}
+
+export async function sendSellerMessageToApi(input: {
+  from: string;
+  to: string;
+  text: string;
+}): Promise<SellerProfileMessage> {
+  const response = await fetch(`${API_BASE_URL}/direct-messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(input)
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(parseApiErrorMessage(errorText, "Unable to send message"));
+  }
+
+  const payload = (await response.json()) as {
+    id: string;
+    author: string;
+    text: string;
+    createdAt: string;
+  };
+
+  return {
+    id: payload.id,
+    sellerName: input.to,
+    author: payload.author,
+    text: payload.text,
+    createdAt: payload.createdAt,
+    kind: "seller"
+  };
 }

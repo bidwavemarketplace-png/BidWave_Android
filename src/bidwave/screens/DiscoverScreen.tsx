@@ -6,8 +6,9 @@ import {
   FlatList,
   Keyboard,
   Modal,
-  Pressable,
+  Pressable as NativePressable,
   RefreshControl,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -20,12 +21,15 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { LinearGradient } from "expo-linear-gradient";
-import { Feather } from "@expo/vector-icons";
+import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { LiveKitStage } from "../components/LiveKitStage";
+import { NumericKeyboardAccessory, NUMERIC_KEYBOARD_ACCESSORY_ID } from "../components/NumericKeyboardAccessory";
+import { ScalePressable } from "../components/ScalePressable";
 import { Screen } from "../components/Screen";
 import { useApp } from "../context/AppContext";
+import { useAuth } from "../context/AuthContext";
 import { localizeShowForLocale } from "../data/mockData";
 import { useTheme } from "../hooks/useTheme";
 import {
@@ -37,23 +41,30 @@ import {
 import { CatalogSearchResult, LiveShow, RootStackParamList } from "../types";
 
 const discoverStreamingCache = new Map<string, { serverUrl: string; viewerToken: string }>();
+const discoverStreamingPromiseCache = new Map<string, Promise<{ serverUrl: string; viewerToken: string }>>();
+const Pressable = ScalePressable;
 const bidAlertsDisabledKeyForShow = (showId: string) => `bidwave-disable-bid-alerts-${showId}`;
 
 type DiscoverSection = "live" | "scheduled";
 
 export const DiscoverScreen = () => {
   const { colors } = useTheme();
+  const { user } = useAuth();
   const {
     apiStatus,
     bidReadiness,
     clearMaxBid,
     currentBuyerName,
+    getShowLikeCount,
     getMaxBid,
     isShowReminderEnabled,
+    isShowLiked,
     locale,
     placeBid,
     saveMaxBid,
+    streamingProfile,
     toggleShowReminder,
+    toggleShowLike,
     t,
     shows,
     searchCatalog,
@@ -62,7 +73,7 @@ export const DiscoverScreen = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const tabBarHeight = useBottomTabBarHeight();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<CatalogSearchResult[]>([]);
   const [activeSection, setActiveSection] = useState<DiscoverSection>("live");
@@ -97,12 +108,12 @@ export const DiscoverScreen = () => {
     }
 
     try {
-      const nextShows = await getShowsFromApi();
+      const nextShows = await getShowsFromApi(user?.uid ?? user?.email ?? undefined);
       setDiscoverShows(nextShows.map((show) => localizeShowForLocale(show, locale)));
     } catch {
       setDiscoverShows(shows.map((show) => localizeShowForLocale(show, locale)));
     }
-  }, [locale, query, shows]);
+  }, [locale, query, shows, user?.email, user?.uid]);
 
   const liveShows = useMemo(
     () =>
@@ -136,6 +147,14 @@ export const DiscoverScreen = () => {
   );
 
   const feedData = activeSection === "live" ? liveShows : scheduledShows;
+  const scheduledSearchResults = useMemo(
+    () => results.filter((item) => item.kind === "scheduled_lot"),
+    [results]
+  );
+  const buyNowSearchResults = useMemo(
+    () => results.filter((item) => item.kind === "buy_now_product"),
+    [results]
+  );
 
   useEffect(() => {
     let active = true;
@@ -172,7 +191,7 @@ export const DiscoverScreen = () => {
         if (!query.trim()) {
           refreshDiscoverShows();
         }
-      }, 1000);
+      }, 5000);
 
       return () => clearInterval(interval);
     }, [query, refreshDiscoverShows])
@@ -236,46 +255,11 @@ export const DiscoverScreen = () => {
 
   return (
     <Screen style={styles.screen}>
-      {liveOverlayMode ? (
-        <View style={[styles.liveChrome, { top: liveChromeTop }]}>
-          <View style={styles.searchShellCompact}>
-            <View style={styles.searchRow}>
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                placeholder={t("searchLotsPlaceholder")}
-                placeholderTextColor="#90A4C9"
-                style={[styles.searchInputCompact, styles.searchInputFlex, { color: colors.text }]}
-              />
-            </View>
-          </View>
-          <View style={styles.segmentShellCompact}>
-            <View style={styles.segmentRowCompact}>
-              <Pressable
-                style={[styles.segmentButtonCompact, activeSection === "live" ? styles.segmentButtonActive : null]}
-                onPress={() => setActiveSection("live")}
-              >
-                <Text style={[styles.segmentTextCompact, activeSection === "live" ? styles.segmentTextActive : null]}>
-                  {t("liveNow")}
-                </Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.segmentButtonCompact,
-                  null
-                ]}
-                onPress={() => setActiveSection("scheduled")}
-              >
-                <Text style={styles.segmentTextCompact}>{t("scheduled")}</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      ) : (
-        <View style={styles.searchShell}>
+      <View style={[!query.trim() ? styles.liveChrome : styles.inlineChrome, !query.trim() ? { top: liveChromeTop } : null]}>
+        <View style={styles.searchShellCompact}>
           <View style={styles.searchRow}>
             {query.trim() ? (
-              <Pressable
+              <ScalePressable
                 style={[styles.backButton, { borderColor: colors.border, backgroundColor: colors.surface }]}
                 onPress={() => {
                   Keyboard.dismiss();
@@ -284,79 +268,115 @@ export const DiscoverScreen = () => {
                 }}
               >
                 <Feather name="arrow-left" size={18} color={colors.text} />
-              </Pressable>
+              </ScalePressable>
             ) : null}
             <TextInput
               value={query}
               onChangeText={setQuery}
               placeholder={t("searchLotsPlaceholder")}
               placeholderTextColor="#90A4C9"
-              style={[styles.searchInput, styles.searchInputFlex, { color: colors.text }]}
+              style={[styles.searchInputCompact, styles.searchInputFlex, { color: colors.text }]}
             />
           </View>
         </View>
-      )}
-
-      {query.trim() ? (
-        <FlatList
-          data={results}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.resultsContent}
-          renderItem={({ item }) => (
-            <Pressable
-              style={[styles.resultCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
-              onPress={() => navigation.navigate("LiveShow", { showId: item.showId })}
-            >
-              <Text style={[styles.resultTitle, { color: colors.text }]}>{item.itemTitle}</Text>
-              <Text style={[styles.resultMeta, { color: colors.mutedText }]}>
-                {item.showTitle} · {item.sellerName}
-              </Text>
-              <Text style={[styles.resultMeta, { color: colors.mutedText }]}>
-                {t("queueOrderLabel")} #{item.queuePosition} · {item.startsAt}
-              </Text>
-              <Text style={[styles.resultTag, { color: colors.primary }]}>{item.itemCategory}</Text>
-            </Pressable>
-          )}
-          ListHeaderComponent={
-            <View style={styles.resultsHeader}>
-              <Text style={styles.resultsEyebrow}>{t("searchAcrossStreams")}</Text>
-              <Text style={styles.resultsTitle}>{t("searchResultsTitle")}</Text>
-            </View>
-          }
-        />
-      ) : (
-        <>
-          {!liveOverlayMode ? (
-            <View style={styles.segmentShell}>
-              <View style={styles.segmentRow}>
+        {!query.trim() ? (
+          <View style={styles.segmentShellCompact}>
+            <View style={styles.segmentRowCompact}>
+              <View style={styles.segmentSlotCompact}>
                 <Pressable
-                  style={[styles.segmentButton, activeSection === "live" ? styles.segmentButtonActive : null]}
+                  style={[styles.segmentButtonCompact, activeSection === "live" ? styles.segmentButtonActive : null]}
                   onPress={() => setActiveSection("live")}
                 >
-                  <Text style={[styles.segmentText, activeSection === "live" ? styles.segmentTextActive : null]}>
+                  <Text style={[styles.segmentTextCompact, activeSection === "live" ? styles.segmentTextActive : null]}>
                     {t("liveNow")}
                   </Text>
                 </Pressable>
+              </View>
+              <View style={styles.segmentSlotCompact}>
                 <Pressable
-                  style={[styles.segmentButton, activeSection === "scheduled" ? styles.segmentButtonActive : null]}
+                  style={[
+                    styles.segmentButtonCompact,
+                    activeSection === "scheduled" ? styles.segmentButtonActive : null
+                  ]}
                   onPress={() => setActiveSection("scheduled")}
                 >
-                  <Text style={[styles.segmentText, activeSection === "scheduled" ? styles.segmentTextActive : null]}>
+                  <Text style={[styles.segmentTextCompact, activeSection === "scheduled" ? styles.segmentTextActive : null]}>
                     {t("scheduled")}
                   </Text>
                 </Pressable>
               </View>
             </View>
-          ) : null}
+          </View>
+        ) : null}
+      </View>
 
+      {query.trim() ? (
+        <ScrollView contentContainerStyle={styles.resultsContent} showsVerticalScrollIndicator={false}>
+          <View style={styles.resultsHeader}>
+            <Text style={styles.resultsEyebrow}>{t("searchAcrossStreams")}</Text>
+            <Text style={styles.resultsTitle}>{t("searchResultsTitle")}</Text>
+          </View>
+
+          <View style={styles.searchSection}>
+            <Text style={[styles.searchSectionTitle, { color: colors.text }]}>{t("scheduledStreamsResults")}</Text>
+            {scheduledSearchResults.length ? (
+              scheduledSearchResults.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={[styles.resultCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                  onPress={() => item.showId && navigation.navigate("LiveShow", { showId: item.showId })}
+                >
+                  <Text style={[styles.resultTitle, { color: colors.text }]}>{item.itemTitle}</Text>
+                  <Text style={[styles.resultMeta, { color: colors.mutedText }]}>
+                    {item.showTitle} · {item.sellerName}
+                  </Text>
+                  <Text style={[styles.resultMeta, { color: colors.mutedText }]}>
+                    {t("queueOrderLabel")} #{item.queuePosition} · {item.startsAt}
+                  </Text>
+                  <Text style={[styles.resultTag, { color: colors.primary }]}>{item.itemCategory}</Text>
+                </Pressable>
+              ))
+            ) : (
+              <Text style={[styles.searchSectionEmpty, { color: colors.mutedText }]}>{t("scheduledResultsEmpty")}</Text>
+            )}
+          </View>
+
+          <View style={styles.searchSection}>
+            <Text style={[styles.searchSectionTitle, { color: colors.text }]}>{t("buyNowProductsResults")}</Text>
+            {buyNowSearchResults.length ? (
+              buyNowSearchResults.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={[styles.resultCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                  onPress={() => navigation.navigate("SellerStore", { sellerName: item.sellerName, productId: item.itemId })}
+                >
+                  <Text style={[styles.resultTitle, { color: colors.text }]}>{item.itemTitle}</Text>
+                  <Text style={[styles.resultMeta, { color: colors.mutedText }]}>
+                    {item.sellerName} · {t("buyNow")}
+                  </Text>
+                  <Text style={[styles.resultMeta, { color: colors.mutedText }]}>{item.priceLabel}</Text>
+                  <Text style={[styles.resultTag, { color: colors.primary }]}>{t("buyNow")}</Text>
+                </Pressable>
+              ))
+            ) : (
+              <Text style={[styles.searchSectionEmpty, { color: colors.mutedText }]}>{t("buyNowResultsEmpty")}</Text>
+            )}
+          </View>
+        </ScrollView>
+      ) : (
+        <>
           <View style={styles.animatedFeed}>
             <FlatList
               data={feedData}
               keyExtractor={(item) => `${activeSection}-${item.id}`}
+              removeClippedSubviews={false}
+              initialNumToRender={3}
+              windowSize={5}
               renderItem={({ item }) => (
                 <FeedCard
                   item={item}
                   pageHeight={liveCardHeight}
+                  viewportWidth={windowWidth}
                   apiStatus={apiStatus}
                   bidReadinessReady={bidReadiness.ready}
                   getMaxBid={getMaxBid}
@@ -364,11 +384,18 @@ export const DiscoverScreen = () => {
                   saveMaxBid={saveMaxBid}
                   clearMaxBid={clearMaxBid}
                   section={activeSection}
-                  autoplay={activeSection === "live" && visibleLiveShowId === item.id}
+                  autoplay={
+                    activeSection === "live" &&
+                    visibleLiveShowId === item.id &&
+                    !(streamingProfile.hostBroadcasting && streamingProfile.showId === item.id)
+                  }
                   currentBuyerName={currentBuyerName}
+                  likeCount={item.likeCount ?? getShowLikeCount(item.id)}
+                  liked={typeof item.likedByUser === "boolean" ? item.likedByUser : isShowLiked(item.id)}
                   overlayTopInset={topOverlayInset}
                   overlayBottomInset={bottomOverlayInset}
                   onOpenRoom={() => navigation.navigate("LiveShow", { showId: item.id })}
+                  onOpenSellerProfile={(sellerName) => navigation.navigate("SellerStore", { sellerName })}
                   onQuickBid={async (showId, amount) => {
                     if (!bidReadiness.ready) {
                       navigation.navigate("BidReadiness", { redirectShowId: showId });
@@ -406,6 +433,7 @@ export const DiscoverScreen = () => {
                   }}
                   t={t}
                   toggleShowReminder={toggleShowReminder}
+                  onToggleLike={() => void toggleShowLike(item.id)}
                 />
               )}
               pagingEnabled={activeSection === "live"}
@@ -421,6 +449,7 @@ export const DiscoverScreen = () => {
                 styles.feedContent,
                 activeSection === "live" && liveOverlayMode ? styles.feedContentLiveOverlay : null,
                 activeSection === "scheduled" ? styles.feedContentScheduled : null,
+                activeSection === "scheduled" ? { paddingTop: topOverlayInset + 12 } : null,
                 feedData.length === 0 ? styles.feedContentEmpty : null
               ]}
               refreshControl={
@@ -454,6 +483,51 @@ export const DiscoverScreen = () => {
   );
 };
 
+const LiveAutoplayStage = React.memo(
+  ({
+    showId,
+    serverUrl,
+    viewerToken,
+    pageHeight,
+    audioMuted,
+    t
+  }: {
+    showId: string;
+    serverUrl: string;
+    viewerToken: string;
+    pageHeight: number;
+    audioMuted: boolean;
+    t: (key: string) => string;
+  }) => (
+    <LiveKitStage
+      key={`${showId}-${viewerToken}-discover`}
+      role="viewer"
+      serverUrl={serverUrl}
+      token={viewerToken}
+      title={t("viewerBroadcast")}
+      subtitle=""
+      connectLabel={t("connectBroadcast")}
+      disconnectLabel={t("disconnectBroadcast")}
+      emptyTitle={t("viewerTokenMissingTitle")}
+      emptyBody={t("viewerTokenMissingBody")}
+      devBuildTitle={t("streamingDevBuildTitle")}
+      devBuildBody={t("streamingDevBuildBody")}
+      variant="immersive"
+      videoHeight={pageHeight - 20}
+      autoConnect
+      hideControls
+      audioMuted={audioMuted}
+      overlayPointerEvents="box-none"
+    />
+  ),
+  (prev, next) =>
+    prev.showId === next.showId &&
+    prev.serverUrl === next.serverUrl &&
+    prev.viewerToken === next.viewerToken &&
+    prev.pageHeight === next.pageHeight &&
+    prev.audioMuted === next.audioMuted
+);
+
 const FeedCard = ({
   apiStatus,
   bidReadinessReady,
@@ -468,10 +542,15 @@ const FeedCard = ({
   section,
   autoplay,
   currentBuyerName,
+  likeCount,
+  liked,
+  viewportWidth,
   overlayTopInset,
   overlayBottomInset,
   t,
-  toggleShowReminder
+  toggleShowReminder,
+  onToggleLike,
+  onOpenSellerProfile
 }: {
   apiStatus: "idle" | "loading" | "ready" | "fallback";
   bidReadinessReady: boolean;
@@ -486,13 +565,18 @@ const FeedCard = ({
   section: DiscoverSection;
   autoplay: boolean;
   currentBuyerName: string;
+  likeCount: number;
+  liked: boolean;
+  viewportWidth: number;
   overlayTopInset: number;
   overlayBottomInset: number;
   t: (key: string) => string;
   toggleShowReminder: (show: LiveShow) => Promise<boolean>;
+  onToggleLike: () => void;
+  onOpenSellerProfile: (sellerName: string) => void;
 }) => {
-  const isLive = item.status === "live";
-  const isCompactLiveCard = pageHeight < 390;
+  const isLive = item.status === "live" || item.auctionStatus === "live";
+  const isCompactLiveCard = pageHeight < 430 || viewportWidth <= 360;
   const sortedItems = [...item.items].sort((left, right) => (left.queuePosition ?? 0) - (right.queuePosition ?? 0));
   const activeItem = sortedItems.find((queueItem) => queueItem.id === item.activeItemId);
   const [serverUrl, setServerUrl] = useState("");
@@ -568,16 +652,31 @@ const FeedCard = ({
       return;
     }
 
-    getStreamingCredentialsFromApi(item.id)
+    const inFlight =
+      discoverStreamingPromiseCache.get(item.id) ??
+      getStreamingCredentialsFromApi(item.id).then((credentials) => {
+        discoverStreamingCache.set(item.id, {
+          serverUrl: credentials.serverUrl,
+          viewerToken: credentials.viewerToken
+        });
+        discoverStreamingPromiseCache.delete(item.id);
+        return {
+          serverUrl: credentials.serverUrl,
+          viewerToken: credentials.viewerToken
+        };
+      }).catch((error) => {
+        discoverStreamingPromiseCache.delete(item.id);
+        throw error;
+      });
+
+    discoverStreamingPromiseCache.set(item.id, inFlight);
+
+    inFlight
       .then((credentials) => {
         if (cancelled) {
           return;
         }
 
-        discoverStreamingCache.set(item.id, {
-          serverUrl: credentials.serverUrl,
-          viewerToken: credentials.viewerToken
-        });
         setServerUrl(credentials.serverUrl);
         setViewerToken(credentials.viewerToken);
       })
@@ -661,11 +760,28 @@ const FeedCard = ({
 
   const rightActions = [
     {
+      key: "like",
+      customIcon: (
+        <View style={styles.likeIconWrap}>
+          <MaterialCommunityIcons
+            name={liked ? "heart" : "heart-outline"}
+            size={22}
+            color={liked ? "#FF5C93" : "#FFFFFF"}
+          />
+          <MaterialCommunityIcons name="gavel" size={12} color="#FFFFFF" style={styles.likeIconGavel} />
+        </View>
+      ),
+      label: `${likeCount}`,
+      onPress: onToggleLike
+    },
+    {
+      key: "audio",
       icon: audioMuted ? "volume-x" : "volume-2",
       label: audioMuted ? "Unmute" : "Mute",
       onPress: () => setAudioMuted((current) => !current)
     },
     {
+      key: "share",
       icon: "share",
       label: "Share",
       onPress: () =>
@@ -694,9 +810,18 @@ const FeedCard = ({
           </View>
         </View>
 
+        <View style={styles.topStatRail}>
+          <View style={styles.topStatPill}>
+            <Feather name="users" size={15} color="#FFFFFF" />
+            <Text style={styles.topStatText}>
+              {item.viewers} {t("viewers")}
+            </Text>
+          </View>
+        </View>
+
         <View style={styles.tiktokLowerOverlay}>
-          <View style={styles.tiktokBottomWrap}>
-            <View style={styles.chatColumn}>
+            <View style={[styles.tiktokBottomWrap, isCompactLiveCard ? styles.tiktokBottomWrapCompact : null]}>
+            <View style={[styles.chatColumn, isCompactLiveCard ? styles.chatColumnCompact : null]}>
               <Text style={styles.streamTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>
                 {item.title}
               </Text>
@@ -710,11 +835,19 @@ const FeedCard = ({
               ) : null}
             </View>
 
-            <View style={styles.rightRail}>
+            <View style={[styles.rightRail, isCompactLiveCard ? styles.rightRailCompact : null]}>
               {rightActions.map((action) => (
-                <Pressable key={action.label} style={styles.actionRailItem} onPress={action.onPress}>
+                <Pressable key={action.key} style={styles.actionRailItem} onPress={action.onPress}>
                   <View style={styles.actionRailIcon}>
-                    <Feather name={action.icon as any} size={18} color="#FFFFFF" />
+                    {"customIcon" in action && action.customIcon ? (
+                      action.customIcon
+                    ) : (
+                      <Feather
+                        name={("icon" in action ? action.icon : "share") as any}
+                        size={18}
+                        color="#FFFFFF"
+                      />
+                    )}
                   </View>
                   <Text style={styles.actionRailLabel}>{action.label}</Text>
                 </Pressable>
@@ -723,8 +856,8 @@ const FeedCard = ({
           </View>
 
           {activeItem ? (
-            <View style={styles.bidOverlayBar}>
-              <View style={styles.bidInfo}>
+            <View style={[styles.bidOverlayBar, isCompactLiveCard ? styles.bidOverlayBarCompact : null]}>
+              <View style={[styles.bidInfo, isCompactLiveCard ? styles.bidInfoCompact : null]}>
                 <Text style={styles.bidCurrentLabel}>{t("currentAuction")}</Text>
                 <Text style={styles.bidCurrentLot} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.68}>
                   {activeItem.title}
@@ -735,7 +868,12 @@ const FeedCard = ({
                 <Text style={[styles.bidTime, timeRunningOut ? styles.bidTimeUrgent : null]}>{timeLeftLabel}</Text>
               </View>
               <Animated.View
-                style={[styles.bidCta, quickBidBusy ? styles.bidCtaBusy : null, { transform: [{ scale: bidCtaScale }] }]}
+                style={[
+                  styles.bidCta,
+                  isCompactLiveCard ? styles.bidCtaCompact : null,
+                  quickBidBusy ? styles.bidCtaBusy : null,
+                  { transform: [{ scale: bidCtaScale }] }
+                ]}
               >
                 <Pressable
                   style={styles.bidCtaPressable}
@@ -758,7 +896,7 @@ const FeedCard = ({
                   }}
                 >
                   <LinearGradient colors={["#14C9FF", "#7C5CFF", "#C06BFF"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.bidCtaGlow}>
-                    <View style={styles.bidCtaInner}>
+                    <View style={[styles.bidCtaInner, isCompactLiveCard ? styles.bidCtaInnerCompact : null]}>
                       <Text style={styles.bidCtaLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>
                         {isTopBidder ? t("topBidderLocked") : bidReadinessReady ? t("quickBid") : t("placeBid")}
                       </Text>
@@ -766,7 +904,7 @@ const FeedCard = ({
                         +{minIncrement.toFixed(2)} EUR
                       </Text>
                     </View>
-                    <View style={styles.bidCtaChip}>
+                    <View style={[styles.bidCtaChip, isCompactLiveCard ? styles.bidCtaChipCompact : null]}>
                       <Text style={styles.bidCtaChipText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>
                         {quickBidAmount.toFixed(2)}
                       </Text>
@@ -782,51 +920,49 @@ const FeedCard = ({
       <View style={styles.scheduledOverlay}>
         <Text style={styles.stageEyebrow}>{t("scheduled")}</Text>
         <Text style={styles.stageTitle}>{item.title}</Text>
-        <Text style={styles.stageSeller}>
-          {t("by")} {item.sellerName}
-        </Text>
+        <NativePressable onPress={() => onOpenSellerProfile(item.sellerName)} style={styles.stageSellerLink}>
+          <Text style={styles.stageSeller}>
+            {t("by")} {item.sellerName}
+          </Text>
+          <Feather name="chevron-right" size={14} color="#7BE2FF" />
+        </NativePressable>
       </View>
     );
 
   return (
     <View style={[styles.page, isLive ? { height: pageHeight } : styles.pageScheduled]}>
       {isLive ? (
-        <Pressable style={styles.liveFeedCard} onPress={onOpenRoom}>
+        <NativePressable style={styles.liveFeedCard} onPress={onOpenRoom}>
           {autoplay ? (
-            <LiveKitStage
-              key={`${item.id}-${viewerToken}-discover`}
-              role="viewer"
-              serverUrl={serverUrl}
-              token={viewerToken}
-              title={t("viewerBroadcast")}
-              subtitle={item.title}
-              connectLabel={t("connectBroadcast")}
-              disconnectLabel={t("disconnectBroadcast")}
-              emptyTitle={t("viewerTokenMissingTitle")}
-              emptyBody={t("viewerTokenMissingBody")}
-              devBuildTitle={t("streamingDevBuildTitle")}
-              devBuildBody={t("streamingDevBuildBody")}
-              variant="immersive"
-              videoHeight={pageHeight - 20}
-              overlay={renderOverlay()}
-              autoConnect
-              hideControls
-              audioMuted={audioMuted}
-              overlayPointerEvents="box-none"
-            />
+            <>
+              <LiveAutoplayStage
+                showId={item.id}
+                serverUrl={serverUrl}
+                viewerToken={viewerToken}
+                pageHeight={pageHeight}
+                audioMuted={audioMuted}
+                t={t}
+              />
+              <View pointerEvents="box-none" style={styles.discoverOverlayLayer}>
+                {renderOverlay()}
+              </View>
+            </>
           ) : (
             <LinearGradient colors={item.coverTone} style={styles.livePreviewShell}>
               {renderOverlay()}
             </LinearGradient>
           )}
-        </Pressable>
+        </NativePressable>
       ) : (
         <LinearGradient colors={["#12091D", "#4C1E88", "#B15FFF"]} style={styles.scheduledFeedCard}>
           <View style={styles.scheduledTopRow}>
             <Text style={styles.scheduledTitle}>{item.title}</Text>
-            <Text style={styles.scheduledSeller}>
-              {t("by")} {item.sellerName}
-            </Text>
+            <NativePressable onPress={() => onOpenSellerProfile(item.sellerName)} style={styles.scheduledSellerLink}>
+              <Text style={styles.scheduledSeller}>
+                {t("by")} {item.sellerName}
+              </Text>
+              <Feather name="chevron-right" size={14} color="#7BE2FF" />
+            </NativePressable>
             <Text style={styles.tagline}>{t("scheduled")}</Text>
           </View>
 
@@ -878,6 +1014,7 @@ const FeedCard = ({
               placeholder={t("maxBidPlaceholder")}
               placeholderTextColor="#8C97B6"
               keyboardType="decimal-pad"
+              inputAccessoryViewID={NUMERIC_KEYBOARD_ACCESSORY_ID}
               style={styles.maxBidModalInput}
             />
             <View style={styles.maxBidModalActions}>
@@ -893,6 +1030,7 @@ const FeedCard = ({
           </View>
         </View>
       </Modal>
+      <NumericKeyboardAccessory />
     </View>
   );
 };
@@ -906,6 +1044,9 @@ const styles = StyleSheet.create({
     left: 12,
     right: 12,
     zIndex: 40
+  },
+  inlineChrome: {
+    paddingHorizontal: 12
   },
   searchShell: {
     paddingHorizontal: 16,
@@ -926,7 +1067,7 @@ const styles = StyleSheet.create({
     gap: 10
   },
   searchShellCompact: {
-    paddingBottom: 6
+    paddingBottom: 8
   },
   backButton: {
     width: 48,
@@ -949,13 +1090,13 @@ const styles = StyleSheet.create({
     flex: 1
   },
   searchInputCompact: {
-    minHeight: 38,
-    borderRadius: 16,
-    paddingHorizontal: 14,
+    minHeight: 58,
+    borderRadius: 20,
+    paddingHorizontal: 18,
     backgroundColor: "rgba(18,13,34,0.88)",
     borderWidth: 1,
     borderColor: "rgba(141,245,255,0.18)",
-    fontSize: 13
+    fontSize: 17
   },
   segmentShell: {
     paddingHorizontal: 16,
@@ -975,11 +1116,14 @@ const styles = StyleSheet.create({
     gap: 10
   },
   segmentShellCompact: {
-    paddingBottom: 0
+    paddingBottom: 2
   },
   segmentRowCompact: {
     flexDirection: "row",
-    gap: 6
+    gap: 10
+  },
+  segmentSlotCompact: {
+    flex: 1
   },
   segmentButton: {
     flex: 1,
@@ -996,13 +1140,14 @@ const styles = StyleSheet.create({
   },
   segmentButtonCompact: {
     flex: 1,
-    minHeight: 38,
-    borderRadius: 16,
+    minHeight: 56,
+    borderRadius: 20,
     backgroundColor: "rgba(16,13,28,0.86)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.08)",
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
+    paddingHorizontal: 18
   },
   segmentText: {
     color: "#C7D5F6",
@@ -1014,7 +1159,7 @@ const styles = StyleSheet.create({
   },
   segmentTextCompact: {
     color: "#C7D5F6",
-    fontSize: 13,
+    fontSize: 18,
     fontWeight: "800"
   },
   animatedFeed: {
@@ -1028,7 +1173,6 @@ const styles = StyleSheet.create({
   },
   feedContentScheduled: {
     gap: 18,
-    paddingTop: 8,
     paddingBottom: 120
   },
   feedContentEmpty: {
@@ -1045,6 +1189,7 @@ const styles = StyleSheet.create({
   },
   liveFeedCard: {
     flex: 1,
+    position: "relative",
     borderRadius: 0,
     overflow: "hidden",
     backgroundColor: "#05050B"
@@ -1052,6 +1197,10 @@ const styles = StyleSheet.create({
   livePreviewShell: {
     flex: 1,
     justifyContent: "space-between"
+  },
+  discoverOverlayLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 3
   },
   scheduledFeedCard: {
     borderRadius: 32,
@@ -1088,10 +1237,23 @@ const styles = StyleSheet.create({
     textAlign: "center"
   },
   scheduledSeller: {
-    color: "#D8E5FF",
+    color: "#FFFFFF",
     fontSize: 15,
-    fontWeight: "700",
+    fontWeight: "900",
     textAlign: "center"
+  },
+  scheduledSellerLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(123,226,255,0.42)",
+    backgroundColor: "rgba(7,16,31,0.22)"
   },
   tagline: {
     color: "#8DF5FF",
@@ -1119,6 +1281,26 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "flex-start",
     gap: 10
+  },
+  topStatRail: {
+    alignItems: "flex-end",
+    marginTop: 8
+  },
+  topStatPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: "rgba(8,10,20,0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.14)"
+  },
+  topStatText: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "800"
   },
   tiktokLowerOverlay: {
     gap: 10,
@@ -1245,10 +1427,17 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12
   },
+  tiktokBottomWrapCompact: {
+    alignItems: "flex-start",
+    gap: 8
+  },
   chatColumn: {
     flex: 1,
     maxWidth: "74%",
     justifyContent: "flex-end"
+  },
+  chatColumnCompact: {
+    maxWidth: "70%"
   },
   streamTitle: {
     color: "#FFFFFF",
@@ -1272,6 +1461,9 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
     gap: 8
   },
+  rightRailCompact: {
+    gap: 6
+  },
   actionRailItem: {
     alignItems: "center",
     gap: 4
@@ -1291,15 +1483,35 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: "700"
   },
+  likeIconWrap: {
+    width: 24,
+    height: 24,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  likeIconGavel: {
+    position: "absolute",
+    right: 5,
+    bottom: 5
+  },
   bidOverlayBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     marginTop: 2
   },
+  bidOverlayBarCompact: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: 6
+  },
   bidInfo: {
     width: "33%",
     minWidth: 90
+  },
+  bidInfoCompact: {
+    width: "100%",
+    minWidth: 0
   },
   bidCurrentLabel: {
     color: "#C8D7FF",
@@ -1339,6 +1551,9 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     elevation: 10
   },
+  bidCtaCompact: {
+    width: "100%"
+  },
   bidCtaPressable: {
     flex: 1
   },
@@ -1359,6 +1574,9 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(10,12,24,0.9)",
     paddingHorizontal: 10,
     justifyContent: "center"
+  },
+  bidCtaInnerCompact: {
+    minHeight: 40
   },
   bidCtaLabel: {
     color: "#8DF5FF",
@@ -1382,6 +1600,10 @@ const styles = StyleSheet.create({
     maxWidth: 88,
     alignItems: "center",
     justifyContent: "center"
+  },
+  bidCtaChipCompact: {
+    minWidth: 78,
+    maxWidth: 96
   },
   bidCtaChipText: {
     color: "#11122C",
@@ -1426,6 +1648,20 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     marginTop: 6,
     textAlign: "center"
+  },
+  stageSellerLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    alignSelf: "center",
+    borderWidth: 1,
+    borderColor: "rgba(123,226,255,0.38)",
+    backgroundColor: "rgba(7,16,31,0.16)"
   },
   middleBlock: {
     gap: 10,
@@ -1592,6 +1828,17 @@ const styles = StyleSheet.create({
   resultsHeader: {
     gap: 4,
     marginBottom: 8
+  },
+  searchSection: {
+    gap: 10
+  },
+  searchSectionTitle: {
+    fontSize: 20,
+    fontWeight: "900"
+  },
+  searchSectionEmpty: {
+    fontSize: 14,
+    lineHeight: 20
   },
   resultsEyebrow: {
     color: "#8DF5FF",

@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   getLocalizedChatMessages,
@@ -14,6 +14,7 @@ import { findShippingLabel, normalizeCardSummary } from "../data/bidReadinessOpt
 import {
   cancelScheduledNotification,
   ensureNotificationPermission,
+  sendDirectMessageNotification,
   sendFavoriteKeywordNotification,
   scheduleShowReminderNotification,
   sendShowLiveNowNotification
@@ -22,35 +23,46 @@ import { isPlaceholderUserProfile, saveBidwaveUserProfile } from "../services/us
 import {
   addQueueItemFromApi,
   cancelShowFromApi,
+  createBuyNowListingFromApi,
   createShowFromApi,
   closeAuctionForSettlement,
+  deleteBuyNowListingFromApi,
   deleteMaxBidFromApi,
   endStreamFromApi,
   getBidReadinessFromApi,
   getApiBaseUrl,
+  listBuyNowListingsFromApi,
   listMaxBidsFromApi,
   getOrdersFromApi,
+  listSellerChatThreadSummariesFromApi,
+  listSellerConversationFromApi,
   getShowFromApi,
   getShowsFromApi,
   getStreamingCredentialsFromApi,
   placeBidFromApiAsUser,
   moveQueueItemFromApi,
   searchCatalogFromApi,
+  sendSellerMessageToApi,
   settleAuctionFromApiAsUser,
   saveMaxBidToApi,
   saveBidReadinessToApi,
   startStreamFromApi,
   startNextAuctionFromApi,
+  toggleShowLikeInApi,
   updateShowFromApi
 } from "../lib/api";
 import {
   ApiStatus,
+  AppCurrency,
   AuctionSettlementResult,
+  BuyNowListing,
   BuyerBidReadinessInput,
   BuyerBidReadinessProfile,
   CatalogSearchResult,
   ChatMessage,
   CreateShowInput,
+  FavoriteProduct,
+  FavoriteSeller,
   FavoriteLotKeyword,
   LiveShow,
   Locale,
@@ -58,6 +70,8 @@ import {
   PlaceBidResult,
   QueueItemInput,
   ScheduledShowReminder,
+  SellerChatThreadSummary,
+  SellerProfileMessage,
   SellerReadinessInput,
   SellerReadinessProfile,
   SellerSummary,
@@ -68,6 +82,8 @@ import {
 type AppContextValue = {
   locale: Locale;
   setLocale: (locale: Locale) => Promise<void>;
+  currency: AppCurrency;
+  setCurrency: (currency: AppCurrency) => Promise<void>;
   t: (key: string) => string;
   apiStatus: ApiStatus;
   apiBaseUrl: string;
@@ -80,6 +96,25 @@ type AppContextValue = {
   favoriteLotKeywords: FavoriteLotKeyword[];
   addFavoriteLotKeyword: (value: string) => Promise<void>;
   removeFavoriteLotKeyword: (id: string) => Promise<void>;
+  favoriteSellers: FavoriteSeller[];
+  favoriteProducts: FavoriteProduct[];
+  buyNowListings: BuyNowListing[];
+  addBuyNowListing: (input: { title: string; price: number; currency: AppCurrency; imageUrl?: string }) => Promise<void>;
+  removeBuyNowListing: (id: string) => Promise<void>;
+  getBuyNowListingsForSeller: (sellerName: string) => BuyNowListing[];
+  toggleFavoriteSeller: (sellerName: string) => Promise<void>;
+  isFavoriteSeller: (sellerName: string) => boolean;
+  toggleFavoriteProduct: (product: BuyNowListing) => Promise<void>;
+  isFavoriteProduct: (productId: string) => boolean;
+  buyNowProduct: (productId: string) => Promise<void>;
+  getSellerConversation: (sellerName: string) => SellerProfileMessage[];
+  getSellerChatThreadSummaries: () => SellerChatThreadSummary[];
+  refreshSellerConversation: (sellerName: string) => Promise<void>;
+  refreshSellerChatThreads: () => Promise<void>;
+  sendSellerMessage: (sellerName: string, text: string) => Promise<void>;
+  getShowLikeCount: (showId: string) => number;
+  isShowLiked: (showId: string) => boolean;
+  toggleShowLike: (showId: string) => Promise<void>;
   getMaxBid: (showId: string, itemId: string) => number | undefined;
   saveMaxBid: (showId: string, itemId: string, amount: number) => Promise<void>;
   clearMaxBid: (showId: string, itemId: string) => Promise<void>;
@@ -103,6 +138,7 @@ type AppContextValue = {
   setManagedShow: (showId: string) => void;
   streamingProfile: StreamingProfile;
   saveStreamingProfile: (input: Partial<StreamingProfile>) => Promise<void>;
+  clearStreamingProfile: () => Promise<void>;
   generateStreamingCredentials: (showId: string) => Promise<StreamingCredentials>;
   getChatMessages: (showId: string) => ChatMessage[];
   sendChatMessage: (showId: string, text: string) => void;
@@ -110,16 +146,27 @@ type AppContextValue = {
   orders: Order[];
   sellerSummary: SellerSummary;
   currentBuyerName: string;
+  currentProfileName: string;
   getShowById: (showId: string) => LiveShow | undefined;
 };
 
 const LOCALE_KEY = "bidwave-mobile-locale";
+const CURRENCY_KEY = "bidwave-mobile-currency";
 const BID_READINESS_KEY = "bidwave-mobile-bid-readiness";
 const SELLER_READINESS_KEY = "bidwave-mobile-seller-readiness";
 const STREAMING_PROFILE_KEY = "bidwave-mobile-streaming-profile";
 const MAX_BIDS_KEY = "bidwave-mobile-max-bids";
 const SHOW_REMINDERS_KEY = "bidwave-mobile-show-reminders";
 const FAVORITE_KEYWORDS_KEY = "bidwave-mobile-favorite-keywords";
+const BUY_NOW_ITEMS_KEY = "bidwave-mobile-buy-now-items";
+const SHOW_LIKE_COUNTS_KEY = "bidwave-mobile-show-like-counts";
+const LIKED_SHOWS_KEY = "bidwave-mobile-liked-shows";
+const KEYWORD_MATCH_NOTIFICATIONS_KEY = "bidwave-mobile-keyword-match-notifications";
+const FAVORITE_SELLERS_KEY = "bidwave-mobile-favorite-sellers";
+const FAVORITE_PRODUCTS_KEY = "bidwave-mobile-favorite-products";
+const SELLER_CHAT_THREADS_KEY = "bidwave-mobile-seller-chat-threads";
+const DIRECT_CHAT_PENDING_NOTIFICATIONS_KEY = "bidwave-mobile-direct-chat-pending";
+const DIRECT_CHAT_SEEN_MESSAGES_KEY = "bidwave-mobile-direct-chat-seen";
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 const bidReadinessKeyForUser = (userId?: string) =>
@@ -131,14 +178,87 @@ const showRemindersKeyForUser = (userId?: string) =>
   userId ? `${SHOW_REMINDERS_KEY}:${userId}` : SHOW_REMINDERS_KEY;
 const favoriteKeywordsKeyForUser = (userId?: string) =>
   userId ? `${FAVORITE_KEYWORDS_KEY}:${userId}` : FAVORITE_KEYWORDS_KEY;
+const favoriteSellersKeyForUser = (userId?: string) =>
+  userId ? `${FAVORITE_SELLERS_KEY}:${userId}` : FAVORITE_SELLERS_KEY;
+const favoriteProductsKeyForUser = (userId?: string) =>
+  userId ? `${FAVORITE_PRODUCTS_KEY}:${userId}` : FAVORITE_PRODUCTS_KEY;
+const showLikeCountsKeyForUser = (userId?: string) =>
+  userId ? `${SHOW_LIKE_COUNTS_KEY}:${userId}` : SHOW_LIKE_COUNTS_KEY;
+const likedShowsKeyForUser = (userId?: string) => (userId ? `${LIKED_SHOWS_KEY}:${userId}` : LIKED_SHOWS_KEY);
+const keywordMatchNotificationsKeyForUser = (userId?: string) =>
+  userId ? `${KEYWORD_MATCH_NOTIFICATIONS_KEY}:${userId}` : KEYWORD_MATCH_NOTIFICATIONS_KEY;
 
 type MaxBidMap = Record<string, number>;
 type ShowReminderMap = Record<string, ScheduledShowReminder>;
 type FavoriteKeywordMap = FavoriteLotKeyword[];
+type FavoriteSellerMap = FavoriteSeller[];
+type FavoriteProductMap = FavoriteProduct[];
+type SellerChatThreadMap = Record<string, SellerProfileMessage[]>;
+type ShowLikeCountMap = Record<string, number>;
+type LikedShowMap = Record<string, true>;
+type KeywordNotificationMatchMap = Record<string, true>;
+type DirectChatPendingNotificationMap = Record<
+  string,
+  Array<{
+    from: string;
+    text: string;
+    createdAt: string;
+  }>
+>;
+
+const buyNowItemsKeyForSeller = (sellerName: string) => `${BUY_NOW_ITEMS_KEY}:${sellerName}`;
+const normalizeProfileName = (value: string) => value.trim().toLowerCase();
+const getDirectThreadKey = (left: string, right: string) =>
+  [normalizeProfileName(left), normalizeProfileName(right)].sort().join("::");
+const getThreadParticipants = (threadKey: string) => threadKey.split("::").filter(Boolean);
+const getCounterpartFromThread = (threadKey: string, profileName: string) =>
+  getThreadParticipants(threadKey).find((name) => name !== normalizeProfileName(profileName));
+
+const loadAllBuyNowListingsFromStorage = async () => {
+  const keys = await AsyncStorage.getAllKeys();
+  const buyNowKeys = keys.filter((key) => key.startsWith(`${BUY_NOW_ITEMS_KEY}:`));
+  if (buyNowKeys.length === 0) {
+    return [] as BuyNowListing[];
+  }
+
+  const entries = await AsyncStorage.multiGet(buyNowKeys);
+
+  return entries.flatMap(([key, value]) => {
+    if (!value) {
+      return [];
+    }
+
+    try {
+      const parsed = JSON.parse(value) as Array<{
+        id: string;
+        title: string;
+        price: number;
+        currency: AppCurrency;
+        imageUri?: string;
+        imageUrl?: string;
+        createdAt: string;
+        sellerName?: string;
+      }>;
+      const sellerName = key.slice(`${BUY_NOW_ITEMS_KEY}:`.length);
+      return parsed.map((item) => ({
+        id: item.id,
+        sellerName: item.sellerName ?? sellerName,
+        title: item.title,
+        price: item.price,
+        currency: item.currency,
+        imageUrl: item.imageUrl ?? item.imageUri,
+        createdAt: item.createdAt
+      }));
+    } catch {
+      return [];
+    }
+  });
+};
 
 export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const { profile, user } = useAuth();
   const [locale, setLocaleState] = useState<Locale>("en");
+  const [currency, setCurrencyState] = useState<AppCurrency>("EUR");
   const [apiStatus, setApiStatus] = useState<ApiStatus>("idle");
   const [resolvedShows, setResolvedShows] = useState<LiveShow[]>(getLocalizedLiveShows("en"));
   const [resolvedOrders, setResolvedOrders] = useState<Order[]>([]);
@@ -148,7 +268,9 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const [streamingProfile, setStreamingProfile] = useState<StreamingProfile>({
     serverUrl: "",
     hostToken: "",
-    viewerToken: ""
+    viewerToken: "",
+    showId: undefined,
+    hostBroadcasting: false
   });
   const [bidReadiness, setBidReadiness] = useState<BuyerBidReadinessProfile>({
     ready: false,
@@ -161,6 +283,13 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const [maxBids, setMaxBids] = useState<MaxBidMap>({});
   const [showReminders, setShowReminders] = useState<ShowReminderMap>({});
   const [favoriteLotKeywords, setFavoriteLotKeywords] = useState<FavoriteKeywordMap>([]);
+  const [favoriteSellers, setFavoriteSellers] = useState<FavoriteSellerMap>([]);
+  const [favoriteProducts, setFavoriteProducts] = useState<FavoriteProductMap>([]);
+  const [buyNowListings, setBuyNowListings] = useState<BuyNowListing[]>([]);
+  const [sellerChatThreads, setSellerChatThreads] = useState<SellerChatThreadMap>({});
+  const [showLikeCounts, setShowLikeCounts] = useState<ShowLikeCountMap>({});
+  const [likedShows, setLikedShows] = useState<LikedShowMap>({});
+  const [keywordNotificationMatches, setKeywordNotificationMatches] = useState<KeywordNotificationMatchMap>({});
   const translate = (key: string) => translations[locale][key] ?? key;
   const sellerDisplayName =
     (!isPlaceholderUserProfile(profile) ? profile?.username?.trim() : "") ||
@@ -191,6 +320,9 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const bidReadinessUserId = user?.uid ?? user?.email ?? "anonymous";
   const buyerDisplayName =
     profile?.fullName?.trim() || profile?.username?.trim() || user?.displayName?.trim() || translate("you");
+  const currentProfileName = profile?.username?.trim() || user?.displayName?.trim() || buyerDisplayName;
+  const hasBootstrappedDirectMessageNotifications = useRef(false);
+  const sellerChatThreadsRef = useRef<SellerChatThreadMap>({});
 
   const maxBidKeyForItem = (showId: string, itemId: string) => `${showId}:${itemId}`;
 
@@ -231,6 +363,11 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
         setLocaleState(stored);
       }
     });
+    AsyncStorage.getItem(CURRENCY_KEY).then((stored) => {
+      if (stored === "EUR" || stored === "CZK") {
+        setCurrencyState(stored);
+      }
+    });
     AsyncStorage.getItem(bidReadinessKeyForUser(bidReadinessUserId)).then((stored) => {
       if (stored) {
         setBidReadiness(JSON.parse(stored) as BuyerBidReadinessProfile);
@@ -267,6 +404,55 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
         setFavoriteLotKeywords([]);
       }
     });
+    AsyncStorage.getItem(favoriteSellersKeyForUser(bidReadinessUserId)).then((stored) => {
+      if (stored) {
+        setFavoriteSellers(JSON.parse(stored) as FavoriteSellerMap);
+      } else {
+        setFavoriteSellers([]);
+      }
+    });
+    AsyncStorage.getItem(favoriteProductsKeyForUser(bidReadinessUserId)).then((stored) => {
+      if (stored) {
+        setFavoriteProducts(JSON.parse(stored) as FavoriteProductMap);
+      } else {
+        setFavoriteProducts([]);
+      }
+    });
+    AsyncStorage.getItem(SELLER_CHAT_THREADS_KEY).then((stored) => {
+      if (stored) {
+        setSellerChatThreads(JSON.parse(stored) as SellerChatThreadMap);
+      } else {
+        setSellerChatThreads({});
+      }
+    });
+    AsyncStorage.getItem(showLikeCountsKeyForUser(bidReadinessUserId)).then((stored) => {
+      if (stored) {
+        setShowLikeCounts(JSON.parse(stored) as ShowLikeCountMap);
+      } else {
+        setShowLikeCounts({});
+      }
+    });
+    AsyncStorage.getItem(likedShowsKeyForUser(bidReadinessUserId)).then((stored) => {
+      if (stored) {
+        setLikedShows(JSON.parse(stored) as LikedShowMap);
+      } else {
+        setLikedShows({});
+      }
+    });
+    AsyncStorage.getItem(keywordMatchNotificationsKeyForUser(bidReadinessUserId)).then((stored) => {
+      if (stored) {
+        setKeywordNotificationMatches(JSON.parse(stored) as KeywordNotificationMatchMap);
+      } else {
+        setKeywordNotificationMatches({});
+      }
+    });
+    loadAllBuyNowListingsFromStorage()
+      .then((items) => {
+        setBuyNowListings(items.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)));
+      })
+      .catch(() => {
+        setBuyNowListings([]);
+      });
     listMaxBidsFromApi(bidReadinessUserId)
       .then((items) => {
         const next = Object.fromEntries(
@@ -277,6 +463,18 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       })
       .catch(() => undefined);
   }, [bidReadinessUserId]);
+
+  useEffect(() => {
+    if (profile?.preferredLocale && profile.preferredLocale !== locale) {
+      setLocaleState(profile.preferredLocale);
+      void AsyncStorage.setItem(LOCALE_KEY, profile.preferredLocale);
+    }
+
+    if (profile?.preferredCurrency && profile.preferredCurrency !== currency) {
+      setCurrencyState(profile.preferredCurrency);
+      void AsyncStorage.setItem(CURRENCY_KEY, profile.preferredCurrency);
+    }
+  }, [currency, locale, profile?.preferredCurrency, profile?.preferredLocale]);
 
   const persistMaxBids = async (next: MaxBidMap, userId = bidReadinessUserId) => {
     setMaxBids(next);
@@ -293,9 +491,189 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     await AsyncStorage.setItem(favoriteKeywordsKeyForUser(userId), JSON.stringify(next));
   };
 
+  const persistFavoriteSellers = async (next: FavoriteSellerMap, userId = bidReadinessUserId) => {
+    setFavoriteSellers(next);
+    await AsyncStorage.setItem(favoriteSellersKeyForUser(userId), JSON.stringify(next));
+  };
+
+  const persistFavoriteProducts = async (next: FavoriteProductMap, userId = bidReadinessUserId) => {
+    setFavoriteProducts(next);
+    await AsyncStorage.setItem(favoriteProductsKeyForUser(userId), JSON.stringify(next));
+  };
+
+  const persistSellerChatThreads = async (next: SellerChatThreadMap) => {
+    sellerChatThreadsRef.current = next;
+    setSellerChatThreads(next);
+    await AsyncStorage.setItem(SELLER_CHAT_THREADS_KEY, JSON.stringify(next));
+  };
+
+  const getSeenDirectMessageIds = async () => {
+    const stored = await AsyncStorage.getItem(`${DIRECT_CHAT_SEEN_MESSAGES_KEY}:${normalizeProfileName(currentProfileName)}`);
+    return stored ? (JSON.parse(stored) as Record<string, true>) : {};
+  };
+
+  const persistSeenDirectMessageIds = async (next: Record<string, true>) => {
+    await AsyncStorage.setItem(
+      `${DIRECT_CHAT_SEEN_MESSAGES_KEY}:${normalizeProfileName(currentProfileName)}`,
+      JSON.stringify(next)
+    );
+  };
+
+  const persistShowLikeCounts = async (next: ShowLikeCountMap, userId = bidReadinessUserId) => {
+    setShowLikeCounts(next);
+    await AsyncStorage.setItem(showLikeCountsKeyForUser(userId), JSON.stringify(next));
+  };
+
+  const persistLikedShows = async (next: LikedShowMap, userId = bidReadinessUserId) => {
+    setLikedShows(next);
+    await AsyncStorage.setItem(likedShowsKeyForUser(userId), JSON.stringify(next));
+  };
+
+  const persistKeywordNotificationMatches = async (
+    next: KeywordNotificationMatchMap,
+    userId = bidReadinessUserId
+  ) => {
+    setKeywordNotificationMatches(next);
+    await AsyncStorage.setItem(keywordMatchNotificationsKeyForUser(userId), JSON.stringify(next));
+  };
+
+  const persistSellerBuyNowListings = async (sellerName: string, next: BuyNowListing[]) => {
+    await AsyncStorage.setItem(buyNowItemsKeyForSeller(sellerName), JSON.stringify(next));
+    const refreshed = await loadAllBuyNowListingsFromStorage();
+    setBuyNowListings(refreshed.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)));
+  };
+
+  const syncShowSocialState = (shows: LiveShow[], userId = bidReadinessUserId) => {
+    setShowLikeCounts((current) => {
+      const next = { ...current };
+      let changed = false;
+
+      shows.forEach((show) => {
+        if (typeof show.likeCount === "number" && next[show.id] !== show.likeCount) {
+          next[show.id] = show.likeCount;
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        void AsyncStorage.setItem(showLikeCountsKeyForUser(userId), JSON.stringify(next));
+      }
+
+      return changed ? next : current;
+    });
+
+    setLikedShows((current) => {
+      const next = { ...current };
+      let changed = false;
+
+      shows.forEach((show) => {
+        if (typeof show.likedByUser !== "boolean") {
+          return;
+        }
+
+        if (show.likedByUser) {
+          if (!next[show.id]) {
+            next[show.id] = true;
+            changed = true;
+          }
+        } else if (next[show.id]) {
+          delete next[show.id];
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        void AsyncStorage.setItem(likedShowsKeyForUser(userId), JSON.stringify(next));
+      }
+
+      return changed ? next : current;
+    });
+  };
+
   const getMaxBid = (showId: string, itemId: string) => {
     const value = maxBids[maxBidKeyForItem(showId, itemId)];
     return typeof value === "number" ? value : undefined;
+  };
+
+  const getShowLikeCount = (showId: string) => showLikeCounts[showId] ?? 0;
+
+  const isShowLiked = (showId: string) => Boolean(likedShows[showId]);
+
+  const toggleShowLike = async (showId: string) => {
+    const liked = Boolean(likedShows[showId]);
+    const currentCount = showLikeCounts[showId] ?? 0;
+    const previousLikedShows = likedShows;
+    const previousCounts = showLikeCounts;
+    const applyResolvedShowLike = (likeCount: number, likedByUser: boolean) => {
+      setResolvedShows((current) =>
+        current.map((show) =>
+          show.id === showId
+            ? {
+                ...show,
+                likeCount,
+                likedByUser
+              }
+            : show
+        )
+      );
+    };
+
+    if (liked) {
+      const nextLikedShows: LikedShowMap = { ...likedShows };
+      delete nextLikedShows[showId];
+      const nextCounts = {
+        ...showLikeCounts,
+        [showId]: Math.max(0, currentCount - 1)
+      };
+      await persistLikedShows(nextLikedShows);
+      await persistShowLikeCounts(nextCounts);
+      applyResolvedShowLike(Math.max(0, currentCount - 1), false);
+      try {
+        const result = await toggleShowLikeInApi(showId, bidReadinessUserId);
+        const resolvedLikedShows: LikedShowMap = result.liked ? { ...nextLikedShows, [showId]: true } : nextLikedShows;
+        await persistLikedShows(resolvedLikedShows);
+        await persistShowLikeCounts({
+          ...nextCounts,
+          [showId]: result.likeCount
+        });
+        applyResolvedShowLike(result.likeCount, result.liked);
+      } catch (error) {
+        await persistLikedShows(previousLikedShows);
+        await persistShowLikeCounts(previousCounts);
+        applyResolvedShowLike(currentCount, true);
+        throw error;
+      }
+      return;
+    }
+
+    const optimisticLikedShows: LikedShowMap = {
+      ...likedShows,
+      [showId]: true
+    };
+    const optimisticCounts = {
+      ...showLikeCounts,
+      [showId]: currentCount + 1
+    };
+    await persistLikedShows(optimisticLikedShows);
+    await persistShowLikeCounts(optimisticCounts);
+    applyResolvedShowLike(currentCount + 1, true);
+    try {
+      const result = await toggleShowLikeInApi(showId, bidReadinessUserId);
+      const resolvedLikedShows: LikedShowMap = result.liked
+        ? { ...optimisticLikedShows, [showId]: true }
+        : previousLikedShows;
+      await persistLikedShows(resolvedLikedShows);
+      await persistShowLikeCounts({
+        ...optimisticCounts,
+        [showId]: result.likeCount
+      });
+      applyResolvedShowLike(result.likeCount, result.liked);
+    } catch (error) {
+      await persistLikedShows(previousLikedShows);
+      await persistShowLikeCounts(previousCounts);
+      applyResolvedShowLike(currentCount, false);
+      throw error;
+    }
   };
 
   const addFavoriteLotKeyword = async (value: string) => {
@@ -321,6 +699,321 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   const removeFavoriteLotKeyword = async (id: string) => {
     await persistFavoriteKeywords(favoriteLotKeywords.filter((item) => item.id !== id));
   };
+
+  const getBuyNowListingsForSeller = (sellerName: string) =>
+    [
+      ...buyNowListings.filter(
+        (item) =>
+          normalizeSellerName(item.sellerName).trim().toLowerCase() ===
+          normalizeSellerName(sellerName).trim().toLowerCase()
+      ),
+      ...resolvedShows
+        .filter(
+          (show) =>
+            normalizeSellerName(show.sellerName).trim().toLowerCase() ===
+            normalizeSellerName(sellerName).trim().toLowerCase()
+        )
+        .flatMap((show) =>
+          show.items
+            .filter((item) => item.mode === "buy_now" && typeof item.buyNowPrice === "number")
+            .map((item) => ({
+              id: `show_buy_now_${show.id}_${item.id}`,
+              sellerName: normalizeSellerName(show.sellerName),
+              title: item.title,
+              price: item.buyNowPrice ?? 0,
+              currency: item.currency ?? "EUR",
+              imageUrl: item.imageUrl,
+              createdAt: show.scheduledForIso ?? new Date().toISOString()
+            }))
+        )
+    ]
+      .filter(
+        (item, index, list) =>
+          list.findIndex(
+            (candidate) =>
+              candidate.title.trim().toLowerCase() === item.title.trim().toLowerCase() &&
+              candidate.sellerName.trim().toLowerCase() === item.sellerName.trim().toLowerCase() &&
+              candidate.price === item.price
+          ) === index
+      )
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+
+  const addBuyNowListing = async (input: {
+    title: string;
+    price: number;
+    currency: AppCurrency;
+    imageUrl?: string;
+  }) => {
+    const created = await createBuyNowListingFromApi({
+      sellerName: sellerDisplayName,
+      title: input.title.trim(),
+      price: input.price,
+      currency: input.currency,
+      imageUrl: input.imageUrl
+    });
+
+    setBuyNowListings((current) =>
+      [created, ...current.filter((item) => item.id !== created.id)].sort(
+        (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
+      )
+    );
+  };
+
+  const removeBuyNowListing = async (id: string) => {
+    await deleteBuyNowListingFromApi(id);
+    setBuyNowListings((current) => current.filter((item) => item.id !== id));
+  };
+
+  const isFavoriteSeller = (sellerName: string) =>
+    favoriteSellers.some((item) => item.sellerName.toLowerCase() === sellerName.toLowerCase());
+
+  const toggleFavoriteSeller = async (sellerName: string) => {
+    const existing = favoriteSellers.find((item) => item.sellerName.toLowerCase() === sellerName.toLowerCase());
+    if (existing) {
+      await persistFavoriteSellers(favoriteSellers.filter((item) => item.id !== existing.id));
+      return;
+    }
+
+    await persistFavoriteSellers([
+      {
+        id: `fav_seller_${Date.now()}`,
+        sellerName,
+        createdAt: new Date().toISOString()
+      },
+      ...favoriteSellers
+    ]);
+  };
+
+  const isFavoriteProduct = (productId: string) =>
+    favoriteProducts.some((item) => item.productId === productId);
+
+  const toggleFavoriteProduct = async (product: BuyNowListing) => {
+    const existing = favoriteProducts.find((item) => item.productId === product.id);
+    if (existing) {
+      await persistFavoriteProducts(favoriteProducts.filter((item) => item.id !== existing.id));
+      return;
+    }
+
+    await persistFavoriteProducts([
+      {
+        id: `fav_product_${Date.now()}`,
+        productId: product.id,
+        sellerName: product.sellerName,
+        title: product.title,
+        priceLabel: `${product.price.toFixed(2)} ${product.currency}`,
+        imageUrl: product.imageUrl,
+        createdAt: new Date().toISOString()
+      },
+      ...favoriteProducts
+    ]);
+  };
+
+  const buyNowProduct = async (productId: string) => {
+    const derivedBuyNowProducts = resolvedShows.flatMap((show) =>
+      show.items
+        .filter((item) => item.mode === "buy_now" && typeof item.buyNowPrice === "number")
+        .map((item) => ({
+          id: `show_buy_now_${show.id}_${item.id}`,
+          sellerName: normalizeSellerName(show.sellerName),
+          title: item.title,
+          price: item.buyNowPrice ?? 0,
+          currency: item.currency ?? "EUR",
+          imageUrl: item.imageUrl,
+          createdAt: show.scheduledForIso ?? new Date().toISOString()
+        }))
+    );
+
+    const product = [...buyNowListings, ...derivedBuyNowProducts].find((item) => item.id === productId);
+    if (!product) {
+      throw new Error("Product not found");
+    }
+
+    setResolvedOrders((current) => [
+      {
+        id: `buy_now_order_${Date.now()}`,
+        kind: "won",
+        showTitle: `${translate("buyNow")} · ${product.sellerName}`,
+        sellerName: product.sellerName,
+        totalLabel: `${product.price.toFixed(2)} ${product.currency}`,
+        status: "paid",
+        placedAt: new Date().toISOString(),
+        itemTitles: [product.title]
+      },
+      ...current
+    ]);
+
+    if (buyNowListings.some((item) => item.id === productId)) {
+      await removeBuyNowListing(productId);
+    }
+  };
+
+  const getSellerConversation = (sellerName: string) =>
+    sellerChatThreads[getDirectThreadKey(currentProfileName, sellerName)] ?? [];
+
+  const getSellerChatThreadSummaries = () =>
+    Object.entries(sellerChatThreads)
+      .filter(([threadKey]) => getThreadParticipants(threadKey).includes(normalizeProfileName(currentProfileName)))
+      .map(([threadKey, messages]) => ({
+        sellerName: getCounterpartFromThread(threadKey, currentProfileName) ?? threadKey,
+        lastMessage: messages[messages.length - 1],
+        messageCount: messages.length
+      }))
+      .sort((left, right) => {
+        const leftTime = left.lastMessage ? Date.parse(left.lastMessage.createdAt) : 0;
+        const rightTime = right.lastMessage ? Date.parse(right.lastMessage.createdAt) : 0;
+        return rightTime - leftTime;
+      });
+
+  const refreshSellerChatThreads = async () => {
+    if (!currentProfileName.trim()) {
+      return;
+    }
+
+    const threads = await listSellerChatThreadSummariesFromApi(currentProfileName);
+    const next = { ...sellerChatThreadsRef.current };
+
+    threads.forEach((thread) => {
+      const threadKey = getDirectThreadKey(currentProfileName, thread.sellerName);
+      const previous = next[threadKey] ?? [];
+      if (thread.lastMessage) {
+        const hasMessage = previous.some((message) => message.id === thread.lastMessage?.id);
+        next[threadKey] = hasMessage
+          ? previous
+          : [...previous, thread.lastMessage].sort(
+              (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)
+            );
+      } else if (!next[threadKey]) {
+        next[threadKey] = [];
+      }
+    });
+
+    await persistSellerChatThreads(next);
+  };
+
+  const refreshSellerConversation = async (sellerName: string) => {
+    if (!currentProfileName.trim() || !sellerName.trim()) {
+      return;
+    }
+
+    const conversation = await listSellerConversationFromApi(currentProfileName, sellerName);
+    const threadKey = getDirectThreadKey(currentProfileName, sellerName);
+    await persistSellerChatThreads({
+      ...sellerChatThreadsRef.current,
+      [threadKey]: conversation
+    });
+  };
+
+  const sendSellerMessage = async (sellerName: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const threadKey = getDirectThreadKey(currentProfileName, sellerName);
+    const nextMessage: SellerProfileMessage = {
+      id: `seller_chat_${Date.now()}`,
+      sellerName,
+      author: currentProfileName,
+      text: trimmed,
+      createdAt: nowIso,
+      kind: normalizeProfileName(currentProfileName) === normalizeProfileName(sellerDisplayName) ? "seller" : "buyer"
+    };
+    const currentThreads = sellerChatThreadsRef.current;
+    const nextThread = [...(currentThreads[threadKey] ?? []), nextMessage];
+    await persistSellerChatThreads({
+      ...currentThreads,
+      [threadKey]: nextThread
+    });
+
+    try {
+      const delivered = await sendSellerMessageToApi({
+        from: currentProfileName,
+        to: sellerName,
+        text: trimmed
+      });
+
+      const refreshedThreads = sellerChatThreadsRef.current;
+      const existingThread = refreshedThreads[threadKey] ?? [];
+      const withoutOptimistic = existingThread.filter((message) => message.id !== nextMessage.id);
+      await persistSellerChatThreads({
+        ...refreshedThreads,
+        [threadKey]: [...withoutOptimistic, delivered].sort(
+          (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)
+        )
+      });
+    } catch {
+      // Keep optimistic message locally visible and let next refresh reconcile.
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+
+    const syncDirectMessages = async () => {
+      if (!currentProfileName.trim()) {
+        return;
+      }
+
+      try {
+        const threads = await listSellerChatThreadSummariesFromApi(currentProfileName);
+        if (!active) {
+          return;
+        }
+
+        const next = { ...sellerChatThreadsRef.current };
+        const seen = await getSeenDirectMessageIds();
+        const nextSeen = { ...seen };
+        const shouldNotify = hasBootstrappedDirectMessageNotifications.current;
+        const permissionGranted = shouldNotify ? await ensureNotificationPermission() : false;
+
+        for (const thread of threads) {
+          const threadKey = getDirectThreadKey(currentProfileName, thread.sellerName);
+          if (thread.lastMessage) {
+            const existingMessages = next[threadKey] ?? [];
+            const hasMessage = existingMessages.some((message) => message.id === thread.lastMessage?.id);
+            if (!hasMessage) {
+              next[threadKey] = [...existingMessages, thread.lastMessage].sort(
+                (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)
+              );
+            }
+
+            const incoming =
+              normalizeProfileName(thread.lastMessage.author) !== normalizeProfileName(currentProfileName);
+
+            if (incoming && !nextSeen[thread.lastMessage.id]) {
+              if (shouldNotify && permissionGranted) {
+                await sendDirectMessageNotification({
+                  senderName: thread.sellerName,
+                  text: thread.lastMessage.text,
+                  counterpartName: thread.sellerName
+                });
+              }
+              nextSeen[thread.lastMessage.id] = true;
+            }
+          } else if (!next[threadKey]) {
+            next[threadKey] = [];
+          }
+        }
+
+        await persistSellerChatThreads(next);
+        await persistSeenDirectMessageIds(nextSeen);
+        hasBootstrappedDirectMessageNotifications.current = true;
+      } catch {
+        // Keep chat available from local cache if remote sync fails.
+      }
+    };
+
+    void syncDirectMessages();
+    const interval = setInterval(() => {
+      void syncDirectMessages();
+    }, 7000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [currentProfileName]);
 
   const saveMaxBid = async (showId: string, itemId: string, amount: number) => {
     const previous = maxBids;
@@ -441,16 +1134,110 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const scanFavoriteKeywordMatches = async () => {
+      if (favoriteLotKeywords.length === 0) {
+        return;
+      }
+
+      const scheduledMatches = resolvedShows.flatMap((show) => {
+        if (show.status !== "scheduled") {
+          return [];
+        }
+
+        return show.items.flatMap((item) => {
+          const haystack = `${item.title} ${item.category ?? ""}`.toLowerCase();
+
+          return favoriteLotKeywords
+            .filter((keyword) => haystack.includes(keyword.value.trim().toLowerCase()))
+            .map((keyword) => ({
+              key: `${show.id}:${item.id}:${keyword.id}`,
+              keyword: keyword.value,
+              itemTitle: item.title,
+              showId: show.id,
+              showTitle: show.title,
+              sellerName: show.sellerName,
+              kind: "scheduled_lot" as const
+            }));
+        });
+      });
+
+      const buyNowMatches = buyNowListings.flatMap((item) => {
+        const haystack = `${item.title}`.toLowerCase();
+
+        return favoriteLotKeywords
+          .filter((keyword) => haystack.includes(keyword.value.trim().toLowerCase()))
+          .map((keyword) => ({
+            key: `buy_now:${item.id}:${keyword.id}`,
+            keyword: keyword.value,
+            itemTitle: item.title,
+            sellerName: item.sellerName,
+            kind: "buy_now_product" as const,
+            productId: item.id
+          }));
+      });
+
+      const pendingMatches = [...scheduledMatches, ...buyNowMatches].filter(
+        (entry) => !keywordNotificationMatches[entry.key]
+      );
+
+      if (pendingMatches.length === 0) {
+        return;
+      }
+
+      const granted = await ensureNotificationPermission().catch(() => false);
+      if (!granted || cancelled) {
+        return;
+      }
+
+      let nextMatches = { ...keywordNotificationMatches };
+
+      for (const match of pendingMatches) {
+        if (cancelled) {
+          return;
+        }
+
+        await sendFavoriteKeywordNotification({
+          keyword: match.keyword,
+          itemTitle: match.itemTitle,
+          sellerName: match.sellerName,
+          kind: match.kind,
+          showId: match.kind === "scheduled_lot" ? match.showId : undefined,
+          showTitle: match.kind === "scheduled_lot" ? match.showTitle : undefined,
+          productId: match.kind === "buy_now_product" ? match.productId : undefined
+        }).catch(() => undefined);
+        nextMatches[match.key] = true;
+      }
+
+      await persistKeywordNotificationMatches(nextMatches);
+    };
+
+    void scanFavoriteKeywordMatches();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [buyNowListings, favoriteLotKeywords, keywordNotificationMatches, resolvedShows]);
+
   const refreshRemoteData = async () => {
     setApiStatus("loading");
 
     try {
-      const nextShows = await getShowsFromApi();
+      const nextShows = await getShowsFromApi(bidReadinessUserId);
+      const remoteBuyNowListings = await listBuyNowListingsFromApi().catch(() => [] as BuyNowListing[]);
       const localizedShows = nextShows.map((show) => normalizeShowSeller(localizeShowForLocale(show, locale)));
       const mergedShows = promoteActiveLiveShow(localizedShows);
       setResolvedShows(mergedShows);
+      setBuyNowListings(
+        remoteBuyNowListings.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      );
+      syncShowSocialState(mergedShows);
       void reconcileShowReminders(mergedShows);
-      const detectedLiveShow = mergedShows.find((show) => show.status === "live" || show.auctionStatus === "live");
+      const detectedLiveShow = mergedShows.find(
+        (show) => show.sellerName === sellerDisplayName && (show.status === "live" || show.auctionStatus === "live")
+      );
       setActiveLiveShowId(detectedLiveShow?.id ?? undefined);
 
       try {
@@ -471,7 +1258,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
 
   const refreshShow = async (showId: string) => {
     try {
-      const nextShow = await getShowFromApi(showId);
+      const nextShow = await getShowFromApi(showId, bidReadinessUserId);
       const localizedShow = promoteActiveLiveShow([normalizeShowSeller(localizeShowForLocale(nextShow, locale))])[0];
 
       setResolvedShows((current) => {
@@ -481,8 +1268,12 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
 
         return current.map((show) => (show.id === showId ? localizedShow : show));
       });
+      syncShowSocialState([localizedShow]);
       void reconcileShowReminders([localizedShow]);
-      if (localizedShow.status === "live" || localizedShow.auctionStatus === "live") {
+      if (
+        localizedShow.sellerName === sellerDisplayName &&
+        (localizedShow.status === "live" || localizedShow.auctionStatus === "live")
+      ) {
         setActiveLiveShowId(showId);
       } else {
         setActiveLiveShowId((current) => (current === showId ? undefined : current));
@@ -585,63 +1376,14 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       setManagedShowId(created.id);
       setApiStatus("ready");
       return created;
-    } catch {
-      const localShow: LiveShow = {
-        id: `show_local_${Date.now()}`,
-        title: input.title,
-        sellerName: input.sellerName ?? sellerSummary.storeName,
-        status: "scheduled",
-        scheduledForIso: input.scheduledFor,
-        startsAt: new Intl.DateTimeFormat(
-          locale === "sk" ? "sk-SK" : locale === "cs" ? "cs-CZ" : "en-GB",
-          {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit"
-          }
-        ).format(new Date(input.scheduledFor)),
-        viewers: 0,
-        coverTone: ["#0B6E4F", "#123524"],
-        description: input.description,
-        items: []
-      };
-
-      setResolvedShows((current) => [localShow, ...current]);
-      setManagedShowId(localShow.id);
+    } catch (error) {
       setApiStatus("fallback");
-      return localShow;
+      const message = error instanceof Error && error.message ? error.message : translate("streamSyncFailedBody");
+      throw new Error(message);
     }
   };
 
   const addQueueItem = async (showId: string, input: QueueItemInput) => {
-    const notifyKeywordMatch = async (showTitle: string) => {
-      const normalizedHaystack = `${input.title} ${input.category}`.toLowerCase();
-      const matches = favoriteLotKeywords.filter((keyword) =>
-        normalizedHaystack.includes(keyword.value.trim().toLowerCase())
-      );
-
-      if (!matches.length) {
-        return;
-      }
-
-      const granted = await ensureNotificationPermission().catch(() => false);
-      if (!granted) {
-        return;
-      }
-
-      await Promise.all(
-        matches.map((keyword) =>
-          sendFavoriteKeywordNotification({
-            keyword: keyword.value,
-            lotTitle: input.title,
-            showId,
-            showTitle
-          }).catch(() => undefined)
-        )
-      );
-    };
-
     try {
       const created = await addQueueItemFromApi(showId, input);
       setResolvedShows((current) =>
@@ -656,43 +1398,12 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
             : show
         )
       );
-      const showTitle = resolvedShows.find((entry) => entry.id === showId)?.title ?? "BidWave";
-      void notifyKeywordMatch(showTitle);
+      await refreshShow(showId);
       setApiStatus("ready");
-    } catch {
-      setResolvedShows((current) =>
-        current.map((show) =>
-          show.id === showId
-            ? {
-                ...show,
-                items: [
-                  ...show.items,
-                  {
-                    id: `item_local_${Date.now()}`,
-                    title: input.title,
-                    category: input.category,
-                    mode: input.mode,
-                    imageUrl: input.imageUrl,
-                    priceLabel:
-                      input.mode === "buy_now" && input.buyNowPrice
-                        ? `${input.buyNowPrice.toFixed(2)} ${input.currency}`
-                        : input.startPrice
-                          ? `${input.startPrice.toFixed(2)} ${input.currency}`
-                          : translate("liveBidLabel"),
-                    currency: input.currency,
-                    startPrice: input.startPrice,
-                    buyNowPrice: input.buyNowPrice,
-                    queuePosition: show.items.length + 1,
-                    lotStatus: "queued"
-                  }
-                ]
-              }
-            : show
-        )
-      );
-      const showTitle = resolvedShows.find((entry) => entry.id === showId)?.title ?? "BidWave";
-      void notifyKeywordMatch(showTitle);
+    } catch (error) {
       setApiStatus("fallback");
+      const message = error instanceof Error && error.message ? error.message : translate("streamSyncFailedBody");
+      throw new Error(message);
     }
   };
 
@@ -797,34 +1508,19 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
   };
 
   const startStream = async (showId: string) => {
+    setManagedShowId(showId);
+    setActiveLiveShowId(showId);
     setResolvedShows((current) =>
       current.map((show) =>
         show.id === showId
           ? {
               ...show,
               status: "live",
-              auctionStatus: "scheduled",
-              auctionEndsAt: undefined,
-              currentBid: undefined,
-              minIncrement: undefined,
-              highestBidder: undefined,
-              activeItemId: undefined,
-              items: show.items.map((item) => ({
-                ...item,
-                lotStatus: item.lotStatus === "live" ? "queued" : item.lotStatus
-              }))
+              auctionStatus: show.auctionStatus === "ended" ? "scheduled" : show.auctionStatus
             }
-          : show.status === "live" || show.auctionStatus === "live"
-            ? {
-                ...show,
-                status: "ended",
-                auctionStatus: show.auctionStatus === "live" ? "ended" : show.auctionStatus
-              }
-            : show
+          : show
       )
     );
-    setManagedShowId(showId);
-    setActiveLiveShowId(showId);
 
     try {
       const started = await startStreamFromApi(showId);
@@ -837,77 +1533,21 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
                 status: started.status,
                 auctionStatus: show.auctionStatus === "ended" ? "scheduled" : show.auctionStatus
               }
-            : show.status === "live" || show.auctionStatus === "live"
-              ? {
-                  ...show,
-                  status: "ended",
-                  auctionStatus: show.auctionStatus === "live" ? "ended" : show.auctionStatus
-                }
-              : show
+            : show
         )
       );
 
-      await refreshShow(showId);
-      await refreshRemoteData();
+      void refreshShow(showId);
+      void refreshRemoteData();
       setApiStatus("ready");
-    } catch {
-      setApiStatus("fallback");
-      throw new Error(translate("streamSyncFailedBody"));
-    }
-  };
-
-  const startNextAuction = async (showId: string) => {
-    setActiveLiveShowId(showId);
-    try {
-      await startNextAuctionFromApi(showId);
-      await refreshShow(showId);
-    } catch {
-      setResolvedShows((current) =>
-        current.map((show) => {
-          if (show.id !== showId) {
-            return show;
-          }
-
-          const nextQueued = show.items.find((item) => item.lotStatus === "queued");
-          if (!nextQueued) {
-            return show;
-          }
-
-          return {
-            ...show,
-            status: "live",
-            auctionStatus: "live",
-            auctionEndsAt: new Date(Date.now() + 180_000).toISOString(),
-            currentBid: nextQueued.startPrice ?? 5,
-            minIncrement: 2.5,
-            highestBidder: undefined,
-            activeItemId: nextQueued.id,
-            items: show.items.map((item) => ({
-              ...item,
-              lotStatus: item.id === nextQueued.id ? "live" : item.lotStatus === "live" ? "sold" : item.lotStatus
-            }))
-          };
-        })
-      );
-    }
-  };
-
-  const endStream = async (showId: string) => {
-    try {
-      await endStreamFromApi(showId);
-      await refreshShow(showId);
-      if (activeLiveShowId === showId) {
-        setActiveLiveShowId(undefined);
-      }
-      setApiStatus("ready");
-    } catch {
+    } catch (error) {
       setResolvedShows((current) =>
         current.map((show) =>
           show.id === showId
             ? {
                 ...show,
-                status: "ended",
-                auctionStatus: "ended"
+                status: "scheduled",
+                auctionStatus: show.auctionStatus === "live" ? "scheduled" : show.auctionStatus
               }
             : show
         )
@@ -915,6 +1555,85 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       if (activeLiveShowId === showId) {
         setActiveLiveShowId(undefined);
       }
+      setApiStatus("fallback");
+      const message = error instanceof Error && error.message ? error.message : translate("streamSyncFailedBody");
+      throw new Error(message);
+    }
+  };
+
+  const startNextAuction = async (showId: string) => {
+    setActiveLiveShowId(showId);
+    setResolvedShows((current) =>
+      current.map((show) => {
+        if (show.id !== showId) {
+          return show;
+        }
+
+        const nextQueued = show.items.find((item) => item.lotStatus === "queued");
+        if (!nextQueued) {
+          return show;
+        }
+
+        return {
+          ...show,
+          status: "live",
+          auctionStatus: "live",
+          auctionEndsAt: new Date(Date.now() + 180_000).toISOString(),
+          currentBid: nextQueued.startPrice ?? 5,
+          minIncrement: 2.5,
+          highestBidder: undefined,
+          activeItemId: nextQueued.id,
+          items: show.items.map((item) => ({
+            ...item,
+            lotStatus: item.id === nextQueued.id ? "live" : item.lotStatus === "live" ? "sold" : item.lotStatus
+          }))
+        };
+      })
+    );
+    try {
+      await startNextAuctionFromApi(showId);
+      void refreshShow(showId);
+      void refreshRemoteData();
+    } catch {
+      void refreshShow(showId);
+    }
+  };
+
+  const endStream = async (showId: string) => {
+    setResolvedShows((current) =>
+      current.map((show) =>
+        show.id === showId
+          ? {
+              ...show,
+              status: "ended",
+              auctionStatus: "ended"
+            }
+          : show
+      )
+    );
+    if (streamingProfile.showId === showId) {
+      void saveStreamingProfile({
+        serverUrl: "",
+        hostToken: "",
+        viewerToken: "",
+        showId: undefined,
+        hostBroadcasting: false
+      });
+    }
+    if (activeLiveShowId === showId) {
+      setActiveLiveShowId(undefined);
+    }
+    if (managedShowId === showId) {
+      const replacement = resolvedShows.find((show) => show.id !== showId && show.status === "scheduled")?.id;
+      setManagedShowId(replacement);
+    }
+
+    try {
+      await endStreamFromApi(showId);
+      void refreshShow(showId);
+      void refreshRemoteData();
+      setApiStatus("ready");
+    } catch {
       setApiStatus("fallback");
     }
   };
@@ -928,13 +1647,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
               status: "live",
               auctionStatus: show.auctionStatus === "ended" ? "scheduled" : show.auctionStatus
             }
-          : show.status === "live" || show.auctionStatus === "live"
-            ? {
-                ...show,
-                status: "ended",
-                auctionStatus: show.auctionStatus === "live" ? "ended" : show.auctionStatus
-              }
-            : show
+          : show
       )
     );
     setManagedShowId(showId);
@@ -947,10 +1660,25 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       return [];
     }
 
+    const localBuyNowResults = buyNowListings
+      .filter((item) => `${item.title} ${item.sellerName}`.toLowerCase().includes(normalized))
+      .map<CatalogSearchResult>((item) => ({
+        id: `buy_now_${item.id}`,
+        kind: "buy_now_product",
+        itemId: item.id,
+        itemTitle: item.title,
+        itemCategory: translate("buyNow"),
+        queuePosition: 0,
+        sellerName: item.sellerName,
+        priceLabel: `${item.price.toFixed(2)} ${item.currency}`,
+        imageUrl: item.imageUrl
+      }));
+
     try {
-      return await searchCatalogFromApi(query);
+      const remoteResults = await searchCatalogFromApi(query);
+      return [...remoteResults, ...localBuyNowResults];
     } catch {
-      return resolvedShows
+      const scheduledResults = resolvedShows
         .flatMap((show) =>
           show.items
             .filter((item) => {
@@ -959,6 +1687,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
             })
             .map((item) => ({
               id: `${show.id}_${item.id}`,
+              kind: "scheduled_lot" as const,
               itemId: item.id,
               itemTitle: item.title,
               itemCategory: item.category ?? translate("categoryCollectibles"),
@@ -971,6 +1700,8 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
             }))
         )
         .sort((left, right) => left.queuePosition - right.queuePosition);
+
+      return [...scheduledResults, ...localBuyNowResults];
     }
   };
 
@@ -988,27 +1719,35 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       countryCode: input.countryCode,
       phone: input.phone
     });
+    const syncUserProfile = async () => {
+      if (!user) {
+        return;
+      }
+
+      await saveBidwaveUserProfile({
+        username: profile?.username ?? user.displayName ?? "",
+        fullName: input.fullName,
+        dateOfBirth: input.dateOfBirth,
+        addressLine1: input.line1,
+        city: input.city,
+        postalCode: input.postalCode,
+        country: input.countryCode,
+        phone: input.phone,
+        uid: user.uid,
+        email: user.email,
+        updatedAt: new Date().toISOString(),
+        preferredLocale: profile?.preferredLocale,
+        preferredCurrency: profile?.preferredCurrency,
+        onboardingCompleted: profile?.onboardingCompleted
+      });
+    };
 
     try {
       const saved = await saveBidReadinessToApi(userId, input);
       const enriched = enrichBidReadiness(saved);
       setBidReadiness(enriched);
       await AsyncStorage.setItem(bidReadinessKeyForUser(userId), JSON.stringify(enriched));
-      if (user) {
-        await saveBidwaveUserProfile({
-          username: profile?.username ?? user.displayName ?? "",
-          fullName: input.fullName,
-          dateOfBirth: input.dateOfBirth,
-          addressLine1: input.line1,
-          city: input.city,
-          postalCode: input.postalCode,
-          country: input.countryCode,
-          phone: input.phone,
-          uid: user.uid,
-          email: user.email,
-          updatedAt: new Date().toISOString()
-        });
-      }
+      void syncUserProfile().catch(() => undefined);
       return enriched;
     } catch {
       const fallback = enrichBidReadiness({
@@ -1024,21 +1763,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       });
       setBidReadiness(fallback);
       await AsyncStorage.setItem(bidReadinessKeyForUser(userId), JSON.stringify(fallback));
-      if (user) {
-        await saveBidwaveUserProfile({
-          username: profile?.username ?? user.displayName ?? "",
-          fullName: input.fullName,
-          dateOfBirth: input.dateOfBirth,
-          addressLine1: input.line1,
-          city: input.city,
-          postalCode: input.postalCode,
-          country: input.countryCode,
-          phone: input.phone,
-          uid: user.uid,
-          email: user.email,
-          updatedAt: new Date().toISOString()
-        });
-      }
+      void syncUserProfile().catch(() => undefined);
       return fallback;
     }
   };
@@ -1065,7 +1790,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     setSellerReadiness(nextProfile);
     await AsyncStorage.setItem(sellerReadinessKeyForUser(userId), JSON.stringify(nextProfile));
     if (user) {
-      await saveBidwaveUserProfile({
+      void saveBidwaveUserProfile({
         username: profile?.username ?? user.displayName ?? "",
         fullName: input.fullName,
         dateOfBirth: input.dateOfBirth,
@@ -1076,8 +1801,11 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
         phone: input.phone,
         uid: user.uid,
         email: user.email,
-        updatedAt: new Date().toISOString()
-      });
+        updatedAt: new Date().toISOString(),
+        preferredLocale: profile?.preferredLocale,
+        preferredCurrency: profile?.preferredCurrency,
+        onboardingCompleted: profile?.onboardingCompleted
+      }).catch(() => undefined);
     }
     return nextProfile;
   };
@@ -1118,6 +1846,18 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     });
   };
 
+  const clearStreamingProfile = async () => {
+    const next: StreamingProfile = {
+      serverUrl: "",
+      hostToken: "",
+      viewerToken: "",
+      showId: undefined,
+      hostBroadcasting: false
+    };
+    setStreamingProfile(next);
+    await AsyncStorage.setItem(STREAMING_PROFILE_KEY, JSON.stringify(next));
+  };
+
   const generateStreamingCredentials = async (showId: string) => {
     const credentials = await getStreamingCredentialsFromApi(showId);
     await saveStreamingProfile({
@@ -1127,6 +1867,10 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     });
     return credentials;
   };
+
+  useEffect(() => {
+    sellerChatThreadsRef.current = sellerChatThreads;
+  }, [sellerChatThreads]);
 
   useEffect(() => {
     refreshRemoteData();
@@ -1200,10 +1944,17 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
     await AsyncStorage.setItem(LOCALE_KEY, nextLocale);
   };
 
+  const setCurrency = async (nextCurrency: AppCurrency) => {
+    setCurrencyState(nextCurrency);
+    await AsyncStorage.setItem(CURRENCY_KEY, nextCurrency);
+  };
+
   const value = useMemo(
     () => ({
       locale,
       setLocale,
+      currency,
+      setCurrency,
       t: (key: string) => translations[locale][key] ?? key,
       apiStatus,
       apiBaseUrl: getApiBaseUrl(),
@@ -1216,6 +1967,25 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       favoriteLotKeywords,
       addFavoriteLotKeyword,
       removeFavoriteLotKeyword,
+      favoriteSellers,
+      favoriteProducts,
+      buyNowListings,
+      addBuyNowListing,
+      removeBuyNowListing,
+      getBuyNowListingsForSeller,
+      toggleFavoriteSeller,
+      isFavoriteSeller,
+      toggleFavoriteProduct,
+      isFavoriteProduct,
+      buyNowProduct,
+      getSellerConversation,
+      getSellerChatThreadSummaries,
+      refreshSellerConversation,
+      refreshSellerChatThreads,
+      sendSellerMessage,
+      getShowLikeCount,
+      isShowLiked,
+      toggleShowLike,
       getMaxBid,
       saveMaxBid,
       clearMaxBid,
@@ -1239,6 +2009,7 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       setManagedShow: setManagedShowId,
       streamingProfile,
       saveStreamingProfile,
+      clearStreamingProfile,
       generateStreamingCredentials,
       getChatMessages,
       sendChatMessage,
@@ -1246,9 +2017,10 @@ export const AppProvider = ({ children }: React.PropsWithChildren) => {
       orders: resolvedOrders,
       sellerSummary,
       currentBuyerName: buyerDisplayName,
+      currentProfileName,
       getShowById: (showId: string) => resolvedShows.find((show) => show.id === showId)
     }),
-    [activeLiveShowId, apiStatus, bidReadiness, buyerDisplayName, favoriteLotKeywords, locale, managedShowId, maxBids, resolvedChatMessages, resolvedOrders, resolvedShows, sellerReadiness, sellerSummary, showReminders, streamingProfile]
+    [activeLiveShowId, apiStatus, bidReadiness, buyNowListings, buyerDisplayName, currency, currentProfileName, favoriteLotKeywords, favoriteProducts, favoriteSellers, likedShows, locale, managedShowId, maxBids, resolvedChatMessages, resolvedOrders, resolvedShows, sellerChatThreads, sellerReadiness, sellerSummary, showLikeCounts, showReminders, streamingProfile]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
